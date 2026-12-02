@@ -1,0 +1,206 @@
+#ifndef OCCUPANCY_MAP_H
+#define OCCUPANCY_MAP_H
+
+#include <Arduino.h>
+#include <EEPROM.h>
+#include "RobotConfig.h"
+
+constexpr uint8_t  GRID_W      = 21;
+constexpr uint8_t  GRID_H      = 21;
+constexpr uint16_t GRID_CELLS  = GRID_W * GRID_H; // 441
+constexpr uint16_t MAP_BYTES   = (GRID_CELLS + 3) / 4; // 111 bytes (2 bits/celda)
+
+constexpr uint8_t  START_X     = 10;
+constexpr uint8_t  START_Y     = 10;
+constexpr uint8_t  START_DIR   = 0; // 0=N(+Y), 1=E(+X), 2=S(-Y), 3=O(-X)
+
+constexpr uint16_t MAP_MAGIC   = 0x4D41; // 'MA'
+constexpr uint16_t GOAL_MAGIC  = 0x474F; // 'GO'
+
+enum CellState : uint8_t {
+  CELL_UNKNOWN  = 0,
+  CELL_FREE     = 1,
+  CELL_OCCUPIED = 2,
+  CELL_VISITED  = 3
+};
+
+struct GoalStorage {
+  uint16_t magic;
+  uint8_t  goalX;
+  uint8_t  goalY;
+  uint8_t  valid;
+  uint8_t  crc;
+};
+
+struct OccupancyMap {
+  uint16_t magic;
+  uint8_t  width;
+  uint8_t  height;
+  uint16_t cellMm;
+  uint8_t  startX;
+  uint8_t  startY;
+  uint8_t  startDir;
+  uint8_t  minX;
+  uint8_t  maxX;
+  uint8_t  minY;
+  uint8_t  maxY;
+  uint8_t  valid;
+  uint8_t  cells[MAP_BYTES];
+  uint8_t  crc;
+
+  void clear(uint16_t cellSizeMm = 300) {
+    magic    = MAP_MAGIC;
+    width    = GRID_W;
+    height   = GRID_H;
+    cellMm   = cellSizeMm;
+    startX   = START_X;
+    startY   = START_Y;
+    startDir = START_DIR;
+    minX     = START_X;
+    maxX     = START_X;
+    minY     = START_Y;
+    maxY     = START_Y;
+    valid    = 0;
+    memset(cells, 0, sizeof(cells));
+    setCell(START_X, START_Y, CELL_VISITED);
+    crc = 0;
+  }
+
+  bool inBounds(int16_t x, int16_t y) const {
+    return (x >= 0 && x < static_cast<int16_t>(width) &&
+            y >= 0 && y < static_cast<int16_t>(height));
+  }
+
+  CellState getCell(uint8_t x, uint8_t y) const {
+    if (!inBounds(x, y)) return CELL_OCCUPIED;
+    uint16_t idx = static_cast<uint16_t>(y) * width + x;
+    uint8_t b = cells[idx >> 2];
+    uint8_t shift = (idx & 0x03) * 2;
+    return static_cast<CellState>((b >> shift) & 0x03);
+  }
+
+  void setCell(uint8_t x, uint8_t y, CellState st) {
+    if (!inBounds(x, y)) return;
+    uint16_t idx = static_cast<uint16_t>(y) * width + x;
+    uint8_t &b = cells[idx >> 2];
+    uint8_t shift = (idx & 0x03) * 2;
+    b = (b & ~(0x03 << shift)) | ((static_cast<uint8_t>(st) & 0x03) << shift);
+    if (st != CELL_UNKNOWN) {
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+
+  bool isTraversable(uint8_t x, uint8_t y) const {
+    CellState s = getCell(x, y);
+    return (s == CELL_FREE || s == CELL_VISITED);
+  }
+
+  // Enforza limite maximo del entorno 3x3 m^2 (300 cm / cellSizeCm)
+  bool withinArenaSpan(int16_t nx, int16_t ny, float cellSizeCm) const {
+    if (!inBounds(nx, ny)) return false;
+    uint8_t maxSpan = static_cast<uint8_t>(300.0f / cellSizeCm);
+    if (maxSpan < 3) maxSpan = 3;
+    if (maxSpan > GRID_W) maxSpan = GRID_W;
+    uint8_t nMinX = (nx < minX) ? static_cast<uint8_t>(nx) : minX;
+    uint8_t nMaxX = (nx > maxX) ? static_cast<uint8_t>(nx) : maxX;
+    uint8_t nMinY = (ny < minY) ? static_cast<uint8_t>(ny) : minY;
+    uint8_t nMaxY = (ny > maxY) ? static_cast<uint8_t>(ny) : maxY;
+    if ((nMaxX - nMinX + 1) > maxSpan) return false;
+    if ((nMaxY - nMinY + 1) > maxSpan) return false;
+    return true;
+  }
+
+  void saveToEeprom() {
+    magic = MAP_MAGIC;
+    valid = 1;
+    crc = computeCrc8(reinterpret_cast<const uint8_t *>(this), sizeof(OccupancyMap) - 1);
+    const uint8_t *raw = reinterpret_cast<const uint8_t *>(this);
+    for (size_t i = 0; i < sizeof(OccupancyMap); ++i) {
+      EEPROM.update(EepromAddr::MAP + static_cast<int>(i), raw[i]);
+    }
+  }
+
+  bool loadFromEeprom() {
+    EEPROM.get(EepromAddr::MAP, *this);
+    if (magic != MAP_MAGIC || width != GRID_W || height != GRID_H || valid != 1) {
+      clear(300);
+      return false;
+    }
+    uint8_t expected = computeCrc8(reinterpret_cast<const uint8_t *>(this), sizeof(OccupancyMap) - 1);
+    if (crc != expected) {
+      clear(300);
+      return false;
+    }
+    return true;
+  }
+};
+
+inline void resetGoalDefaults(GoalStorage &g) {
+  g.magic = GOAL_MAGIC;
+  g.goalX = START_X;
+  g.goalY = START_Y;
+  g.valid = 0;
+  g.crc   = computeCrc8(reinterpret_cast<const uint8_t *>(&g), sizeof(GoalStorage) - 1);
+}
+
+inline void saveGoalToEeprom(GoalStorage &g) {
+  g.magic = GOAL_MAGIC;
+  g.crc   = computeCrc8(reinterpret_cast<const uint8_t *>(&g), sizeof(GoalStorage) - 1);
+  EEPROM.put(EepromAddr::GOAL, g);
+}
+
+inline bool loadGoalFromEeprom(GoalStorage &g) {
+  EEPROM.get(EepromAddr::GOAL, g);
+  if (g.magic != GOAL_MAGIC) {
+    resetGoalDefaults(g);
+    return false;
+  }
+  uint8_t expected = computeCrc8(reinterpret_cast<const uint8_t *>(&g), sizeof(GoalStorage) - 1);
+  if (g.crc != expected) {
+    resetGoalDefaults(g);
+    return false;
+  }
+  return true;
+}
+
+inline void dumpMapSerial(const OccupancyMap &map, const GoalStorage &goal) {
+  Serial.println(F("MAP_BEGIN"));
+  Serial.print(F("MAP_META,"));
+  Serial.print(map.width);    Serial.print(',');
+  Serial.print(map.height);   Serial.print(',');
+  Serial.print(map.cellMm);   Serial.print(',');
+  Serial.print(map.startX);   Serial.print(',');
+  Serial.print(map.startY);   Serial.print(',');
+  Serial.print(map.startDir); Serial.print(',');
+  Serial.print(map.minX);     Serial.print(',');
+  Serial.print(map.maxX);     Serial.print(',');
+  Serial.print(map.minY);     Serial.print(',');
+  Serial.print(map.maxY);     Serial.print(',');
+  Serial.println(map.valid);
+
+  Serial.print(F("MAP_GOAL,"));
+  Serial.print(goal.valid); Serial.print(',');
+  Serial.print(goal.goalX); Serial.print(',');
+  Serial.println(goal.goalY);
+
+  for (uint8_t y = 0; y < map.height; ++y) {
+    Serial.print(F("MAP_ROW,"));
+    Serial.print(y);
+    Serial.print(',');
+    for (uint8_t x = 0; x < map.width; ++x) {
+      CellState s = map.getCell(x, y);
+      char c = '?';
+      if (s == CELL_FREE)     c = '.';
+      else if (s == CELL_OCCUPIED) c = '#';
+      else if (s == CELL_VISITED)  c = 'V';
+      Serial.print(c);
+    }
+    Serial.println();
+  }
+  Serial.println(F("MAP_END"));
+}
+
+#endif // OCCUPANCY_MAP_H
