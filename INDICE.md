@@ -31,9 +31,7 @@ PROYECTOFINAL/
 │           └── SKILL.md                       # Skill local de guardado de memoria
 ├── arduino/
 │   ├── libraries/RobotKitA/                   # Librería compartida (config, HW, PID, primitivas, mapa, BFS)
-│   ├── 01_diagnostico_pid/                    # Sketch 01: banco de pruebas, polaridad, PID y EEPROM
-│   ├── 02_exploracion_mapeo/                  # Sketch 02: exploración autónoma y mapa en EEPROM
-│   └── 03_navegacion_planificacion/           # Sketch 03: planificador BFS y navegación autónoma
+│   └── robot_kit_a/                           # Firmware único unificado (USB 115200 + HC-05 BT 9600)
 ├── docs/
 │   ├── compras_electronicos.md                # Refacción requerida (Steren ARD-350 / HC-SR04) y conexión segura
 │   └── HARDWARE_Y_CONEXIONES.md               # Ficha técnica verificada del robot
@@ -41,15 +39,15 @@ PROYECTOFINAL/
 │   ├── backup_original_flash.hex              # Respaldo flash original (32768 B)
 │   └── backup_original_eeprom.hex             # Respaldo EEPROM original (1024 B)
 ├── pc_tools/
-│   ├── robot_serial.py                        # Auto-detección CH340 y cliente serial 115200
+│   ├── robot_serial.py                        # Auto-detección CH340 + cliente USB (115200) y BT RFCOMM (9600)
 │   ├── banco_pruebas_gui.py                   # GUI Tkinter+Matplotlib para hardware, PID y primitivas
-│   └── visor_mapa_gui.py                      # GUI visor de mapa EEPROM y planificador interactivo
+│   ├── visor_mapa_gui.py                      # GUI visor de mapa EEPROM, exploración y navegación (USB/RFCOMM)
+│   └── bt_rfcomm_nav.py                       # CLI RFCOMM (Windows/Linux) para explorar y enviar coordenadas
 ├── scripts_bat/
-│   ├── 01_subir_y_probar_banco.bat            # Compila, sube Sketch 01 y abre banco de pruebas
-│   ├── 02_abrir_banco_pruebas.bat             # Abre banco de pruebas sin recompilar
-│   ├── 03_subir_exploracion.bat               # Compila y sube Sketch 02
-│   ├── 04_visor_mapa.bat                      # Abre visor externo del mapa EEPROM
-│   ├── 05_subir_navegacion.bat                # Compila y sube Sketch 03
+│   ├── 01_compilar_y_subir_todo.bat           # Compila y sube el firmware único robot_kit_a
+│   ├── 02_abrir_banco_pruebas.bat             # Abre banco de pruebas PID sin recompilar
+│   ├── 03_visor_mapa_y_navegacion.bat         # Abre visor de mapa y navegación (USB o BT RFCOMM)
+│   ├── 04_enviar_coordenadas_bt_rfcomm.bat    # Abre consola/CLI Bluetooth HC-05 por RFCOMM
 │   └── 99_restaurar_original.bat              # Restaura respaldos originales de fábrica
 └── [9 archivos gráficos originales abajo]
 ```
@@ -95,5 +93,5 @@ PROYECTOFINAL/
 2. **Validar hardware con baterías encendidas:** Abrir `scripts_bat/02_abrir_banco_pruebas.bat` (con llantas elevadas e interruptor central `I / O` encendido) para confirmar lecturas de ambos `HC-SR04`, polaridad de giro hacia el frente (portabaterías) y encoders (`D2/D3`).
 2. **Medir parámetros físicos del robot:** Medir diámetro de llanta $D$, separación entre ruedas $L$, posición/ángulo de los HC-SR04 y voltaje real de las 2x 18650 (`[Pendiente medir físicamente]` en [`docs/HARDWARE_Y_CONEXIONES.md`](docs/HARDWARE_Y_CONEXIONES.md)).
 3. **Sintonizar PID y calibrar primitivas:** Ajustar `Kp/Ki/Kd/FF` y ticks de celda/giro 90° en `banco_pruebas_gui.py`, guardar en EEPROM y exportar gráficas PNG/CSV.
-4. **Probar exploración, visualización y navegación:** Subir `02_exploracion_mapeo`, leer el mapa con `04_visor_mapa.bat`, cargar `03_navegacion_planificacion` y validar ruta mínima sin colisiones.
+4. **Probar exploración, visualización y navegación por Bluetooth RFCOMM:** Con el firmware único `arduino/robot_kit_a` cargado (`01_compilar_y_subir_todo.bat`), ejecutar exploración y enviar coordenadas de destino vía `03_visor_mapa_y_navegacion.bat` o `04_enviar_coordenadas_bt_rfcomm.bat`.
 5. **Entrega final (solo tras visto bueno):** Redactar reporte PDF en plantilla ACM a una columna (con conclusiones por integrante) y empaquetar ZIP con `README.md`.

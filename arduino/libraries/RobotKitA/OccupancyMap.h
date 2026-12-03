@@ -166,41 +166,45 @@ inline bool loadGoalFromEeprom(GoalStorage &g) {
   return true;
 }
 
-inline void dumpMapSerial(const OccupancyMap &map, const GoalStorage &goal) {
-  Serial.println(F("MAP_BEGIN"));
-  Serial.print(F("MAP_META,"));
-  Serial.print(map.width);    Serial.print(',');
-  Serial.print(map.height);   Serial.print(',');
-  Serial.print(map.cellMm);   Serial.print(',');
-  Serial.print(map.startX);   Serial.print(',');
-  Serial.print(map.startY);   Serial.print(',');
-  Serial.print(map.startDir); Serial.print(',');
-  Serial.print(map.minX);     Serial.print(',');
-  Serial.print(map.maxX);     Serial.print(',');
-  Serial.print(map.minY);     Serial.print(',');
-  Serial.print(map.maxY);     Serial.print(',');
-  Serial.println(map.valid);
+inline void dumpMapStream(Stream &out, const OccupancyMap &map, const GoalStorage &goal) {
+  out.println(F("MAP_BEGIN"));
+  out.print(F("MAP_META,"));
+  out.print(map.width);    out.print(',');
+  out.print(map.height);   out.print(',');
+  out.print(map.cellMm);   out.print(',');
+  out.print(map.startX);   out.print(',');
+  out.print(map.startY);   out.print(',');
+  out.print(map.startDir); out.print(',');
+  out.print(map.minX);     out.print(',');
+  out.print(map.maxX);     out.print(',');
+  out.print(map.minY);     out.print(',');
+  out.print(map.maxY);     out.print(',');
+  out.println(map.valid);
 
-  Serial.print(F("MAP_GOAL,"));
-  Serial.print(goal.valid); Serial.print(',');
-  Serial.print(goal.goalX); Serial.print(',');
-  Serial.println(goal.goalY);
+  out.print(F("MAP_GOAL,"));
+  out.print(goal.valid); out.print(',');
+  out.print(goal.goalX); out.print(',');
+  out.println(goal.goalY);
 
   for (uint8_t y = 0; y < map.height; ++y) {
-    Serial.print(F("MAP_ROW,"));
-    Serial.print(y);
-    Serial.print(',');
+    out.print(F("MAP_ROW,"));
+    out.print(y);
+    out.print(',');
     for (uint8_t x = 0; x < map.width; ++x) {
       CellState s = map.getCell(x, y);
       char c = '?';
       if (s == CELL_FREE)     c = '.';
       else if (s == CELL_OCCUPIED) c = '#';
       else if (s == CELL_VISITED)  c = 'V';
-      Serial.print(c);
+      out.print(c);
     }
-    Serial.println();
+    out.println();
   }
-  Serial.println(F("MAP_END"));
+  out.println(F("MAP_END"));
+}
+
+inline void dumpMapSerial(const OccupancyMap &map, const GoalStorage &goal) {
+  dumpMapStream(Serial, map, goal);
 }
 
 #endif // OCCUPANCY_MAP_H

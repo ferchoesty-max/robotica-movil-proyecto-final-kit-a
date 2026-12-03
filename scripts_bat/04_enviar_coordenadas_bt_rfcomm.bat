@@ -3,7 +3,7 @@ chcp 65001 >nul
 cd /d "%~dp0.."
 
 echo ========================================================
-echo   Kit A LaVIRIA - Visor de Mapa y Planificador BFS
+echo   Kit A LaVIRIA - Control Bluetooth HC-05 por RFCOMM
 echo ========================================================
-python pc_tools\visor_mapa_gui.py
+python pc_tools\bt_rfcomm_nav.py %*
 if errorlevel 1 pause

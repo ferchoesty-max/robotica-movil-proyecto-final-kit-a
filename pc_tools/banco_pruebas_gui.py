@@ -19,7 +19,7 @@ matplotlib.use("TkAgg")
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 
-from robot_serial import RobotSerial, detect_robot_port, list_candidate_ports
+from robot_serial import RobotSerial, detect_robot_port, list_all_transports
 
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -49,9 +49,9 @@ class BancoPruebasApp(tk.Tk):
         bar = ttk.Frame(self, padding=8)
         bar.pack(fill=tk.X)
 
-        ttk.Label(bar, text="Puerto COM:").pack(side=tk.LEFT)
+        ttk.Label(bar, text="Puerto / RFCOMM:").pack(side=tk.LEFT)
         self.port_var = tk.StringVar()
-        self.port_combo = ttk.Combobox(bar, textvariable=self.port_var, width=14, state="readonly")
+        self.port_combo = ttk.Combobox(bar, textvariable=self.port_var, width=28, state="normal")
         self.port_combo.pack(side=tk.LEFT, padx=4)
 
         ttk.Button(bar, text="Actualizar", command=self._refresh_ports).pack(side=tk.LEFT, padx=2)
@@ -252,12 +252,18 @@ class BancoPruebasApp(tk.Tk):
 
     # ------------------------------------------------------------------ Helpers
     def _refresh_ports(self):
-        cands = list_candidate_ports()
+        cands = list_all_transports()
         devs = [d for d, _ in cands]
         self.port_combo["values"] = devs
+        bt_pref = [
+            d for d, desc in cands
+            if d.startswith("rfcomm://") and any(k in desc.upper() for k in ("HC-05", "HC05", "HC-06", "ROBOT"))
+        ]
         auto = detect_robot_port()
         if auto and auto in devs:
             self.port_var.set(auto)
+        elif bt_pref:
+            self.port_var.set(bt_pref[0])
         elif devs:
             self.port_var.set(devs[0])
 
@@ -279,12 +285,12 @@ class BancoPruebasApp(tk.Tk):
             self.robot = rs
             self.btn_connect.config(text="Desconectar")
             self.status_var.set(f"Conectado: {rs.port_name} [{sketch}]")
-            if "01_DIAGNOSTICO" in sketch:
+            if "01_DIAGNOSTICO" in sketch or "ROBOT_KIT_A" in sketch:
                 self._load_config_from_robot()
             else:
                 messagebox.showwarning(
                     "Sketch diferente",
-                    f"El robot tiene cargado '{sketch}'. Algunas funciones requieren subir '01_diagnostico_pid'."
+                    f"El robot tiene cargado '{sketch}'. Sube el firmware unificado 'robot_kit_a'."
                 )
         except Exception as e:
             messagebox.showerror("Error de conexion", str(e))
@@ -292,7 +298,7 @@ class BancoPruebasApp(tk.Tk):
 
     def _ensure_connected(self) -> bool:
         if not self.robot:
-            messagebox.showinfo("Sin conexion", "Conecta primero el robot por USB.")
+            messagebox.showinfo("Sin conexion", "Conecta primero el robot (USB o Bluetooth RFCOMM).")
             return False
         if self.busy:
             messagebox.showinfo("Ocupado", "Espera a que termine la prueba actual.")
@@ -377,7 +383,12 @@ class BancoPruebasApp(tk.Tk):
 
         def loop():
             while self.streaming and self.robot:
-                ln = self.robot.read_line(timeout=0.3)
+                try:
+                    ln = self.robot.read_line(timeout=0.3)
+                except (ConnectionError, OSError):
+                    self.streaming = False
+                    self.after(0, lambda: self.btn_stream.config(text="Iniciar Stream (10 Hz)"))
+                    break
                 if ln and ln.startswith("SENS,"):
                     self.after(0, lambda line=ln: self._update_sens_ui(line))
 
@@ -447,6 +458,13 @@ class BancoPruebasApp(tk.Tk):
 
     def _run_pid_test(self):
         if not self._ensure_connected():
+            return
+        if self.robot.is_bluetooth:
+            messagebox.showinfo(
+                "Solo por USB",
+                "La prueba escalon PID (40 Hz) solo corre por USB (115200 bps). "
+                "Sensores, primitivas (F/B/L/R), giros, cuadrado y EEPROM si funcionan por Bluetooth RFCOMM.",
+            )
             return
         if self.streaming:
             self._toggle_stream()

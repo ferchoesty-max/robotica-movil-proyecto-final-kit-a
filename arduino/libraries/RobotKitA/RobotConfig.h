@@ -31,6 +31,14 @@ namespace RobotPins {
 
   // Jumper/selector de modo: LOW (puente S-G puesto) fuerza modo consola PC
   constexpr uint8_t MODE_PIN  = 8;
+
+  // Modulo Bluetooth HC-05 (SoftwareSerial, modo datos 9600 bps)
+  // HC-05 TXD -> S de A2 (directo, Arduino RX)
+  // Arduino TX (S de A3) -> divisor resistivo 1k/2k (~3.33 V) -> HC-05 RXD
+  constexpr uint8_t  BT_RX_PIN = A2;
+  constexpr uint8_t  BT_TX_PIN = A3;
+  constexpr uint32_t BT_BAUD   = 9600UL;
+  constexpr uint32_t USB_BAUD  = 115200UL;
 }
 
 // ============================================================================

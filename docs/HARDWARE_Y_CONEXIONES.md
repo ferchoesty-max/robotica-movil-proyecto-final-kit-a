@@ -24,6 +24,7 @@
 | **Actuadores** | 2 motorreductores amarillos TT DC con llantas de hule negro y rin amarillo. |
 | **Encoders** | 2 encoders ópticos de ranura (módulos azules `5V / GND / OUT` fijados con cinchos blancos) + discos ranurados negros de **20 ranuras** en los ejes internos de los motores. |
 | **Sensores de distancia** | 2 sensores ultrasónicos **HC-SR04** montados en el frente sobre soportes negros impresos en 3D angulados hacia afuera. |
+| **Comunicación inalámbrica** | Módulo Bluetooth **HC-05** (modo datos `9600` bps) conectado a las filas `A2` y `A3` del Sensor Shield v5.0 con divisor resistivo `1 kΩ / 2 kΩ` en `RXD`. |
 | **Alimentación** | Portabaterías frontal para **2 celdas Li-ion 18650** (con circuito de protección de carga/descarga) + interruptor basculante central (`I / O`). |
 
 ---
@@ -53,6 +54,8 @@ Tomando como frente del robot el extremo donde se ubican los **dos HC-SR04 y el 
 | **`A1`** | HC-SR04 · 2 (der) | `Trig` | `TRIG_PIN[1]` | Cinta de 4 cables (azul/verde/amarillo/naranja). |
 | **`A0`** | HC-SR04 · 2 (der) | `Echo` | `ECHO_PIN[1]` | Misma cinta de 4 cables hacia `HC-SR04 · 2` (soporte derecho). |
 | **`D8`** | Puente `S-G` | `S` (`INPUT_PULLUP`) | Volcado caja negra / EEPROM al encender | Actualmente **abierto** (sin jumper colocado entre `S` y `G`). |
+| **`A2`** (`S / V / G`) | HC-05 Bluetooth | `TXD / VCC / GND` | `BT_RX_PIN` (`SoftwareSerial` RX `9600` bps) | `VCC` → `V de A2` (~5 V por jumper `SEL`), `GND` → `G de A2`, `TXD` → `S de A2` directo (lógica 3.3 V leída como HIGH en AVR). |
+| **`A3`** (`S / G`) | HC-05 Bluetooth | `RXD` (vía divisor) | `BT_TX_PIN` (`SoftwareSerial` TX `9600` bps) | `S de A3` → `1 kΩ` → punto medio (`HC-05 RXD`, ~3.33 V) → `2 kΩ` → `G de A3` (`GND`). `EN/KEY` y `STATE` sin conectar. |
 | **`VIN` / `GND`** | Batería / L298N | `+` / `-` | Alimentación y tierra común | Conectados directo al header `POWER` del Sensor Shield (`VIN` cable blanco con funda roja, `GND` cable morado). |
 
 ---
@@ -81,6 +84,10 @@ El esquemático oficial dejaba en línea punteada (`Supuesto`) la alimentación 
    - Confirmado `GND` compartido entre el portabaterías, bornera `GND` del L298N, `GND` del header `POWER` del Sensor Shield y los 4 sensores.
 5. **Fijación mecánica con cinta espuma doble cara:**
    - Tanto el Arduino Uno como el L298N están adheridos al MDF con cinta espuma doble cara (aísla la cara inferior del PCB). Evitar hacer palanca al desconectar cables o shields.
+6. **Módulo Bluetooth HC-05 (`A2` / `A3` @ `9600` bps) y divisor resistivo:**
+   - El pin `RXD` del HC-05 opera a **3.3 V** (no tolera 5 V directos). Se protege con el divisor `S de A3 --[1 kΩ]--+--[2 kΩ]-- G de A3` (~3.33 V en el punto medio hacia `RXD`).
+   - Verificar que `V de A2` entregue ~5 V (jumper `SEL` puesto) antes de conectar `VCC` del HC-05.
+   - `SoftwareSerial` opera a `9600` bps (baudrate de fábrica en modo datos, `EN/KEY` sin conectar). Como `SoftwareSerial` deshabilita interrupciones al transmitir, el firmware solo emite telemetría Bluetooth cuando los motores están detenidos entre primitivas y restringe `PID_TEST` (40 Hz) al puerto USB (`115200` bps).
 
 ---
 
@@ -139,6 +146,37 @@ Si un compañero (o su agente) trabaja con el robot físico desde **otra computa
    - Subir al robot: `arduino-cli upload -p <PUERTO> --fqbn arduino:avr:uno <carpeta_sketch>`
    - Monitor serie: `115200` baudios.
    - Si en algún momento se necesita devolver el robot al estado original de laboratorio, los respaldos en `firmware/backup_original_flash.hex` y `firmware/backup_original_eeprom.hex` se pueden restaurar usando `avrdude`.
+
+### 7.2 Conexión inalámbrica Bluetooth HC-05 por RFCOMM
+
+Con el firmware unificado `arduino/robot_kit_a/robot_kit_a.ino` cargado, el robot escucha simultáneamente por USB (`115200` bps) y por Bluetooth HC-05 (`9600` bps):
+
+1. **Emparejamiento inicial (PIN clásico `1234` o `0000`):**
+   - Encender el robot (interruptor `I / O`; LED del HC-05 parpadea rápido esperando conexión).
+   - Emparejar el módulo `HC-05` desde Configuración de Bluetooth en Windows o con `bluetoothctl` en Linux.
+2. **Conexión en Windows (RFCOMM directo por MAC o puerto COM SPP):**
+   - Listar dispositivos emparejados y su dirección MAC:
+     ```powershell
+     python pc_tools\bt_rfcomm_nav.py --scan
+     ```
+   - Enviar coordenadas o abrir consola interactiva RFCOMM (usa socket nativo `AF_BLUETOOTH` / `BTPROTO_RFCOMM`, canal `1`):
+     ```powershell
+     python pc_tools\bt_rfcomm_nav.py --mac <AA:BB:CC:DD:EE:FF> --goto 12 10
+     python pc_tools\bt_rfcomm_nav.py --mac <AA:BB:CC:DD:EE:FF>
+     ```
+   - También es compatible con el GUI `pc_tools\visor_mapa_gui.py` seleccionando `rfcomm://<MAC>` o el puerto `COM` Bluetooth saliente en la lista superior.
+3. **Conexión en Linux (`rfcomm bind` o socket RFCOMM):**
+   - Opción A (nodo `/dev/rfcomm0`):
+     ```bash
+     sudo rfcomm bind 0 <AA:BB:CC:DD:EE:FF> 1
+     python3 pc_tools/bt_rfcomm_nav.py --port /dev/rfcomm0 --goto 12 10
+     ```
+   - Opción B (socket RFCOMM directo):
+     ```bash
+     python3 pc_tools/bt_rfcomm_nav.py --mac <AA:BB:CC:DD:EE:FF> --goto 12 10
+     ```
+4. **Comandos principales de navegación por RFCOMM:**
+   - `GOTO,x,y` (o simplemente `x,y`), `GOTO_CM,x_cm,y_cm`, `GOTO_REL,dx,dy`, `HOME`, `START_EXPLORE`, `DUMP_MAP`, `GET_POSE`, `STATUS`, `STOP`.
 
 ---
 
