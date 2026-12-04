@@ -4,3 +4,4 @@ __pycache__/
 .DS_Store
 Thumbs.db
 datos_pruebas/ultima_sesion_log.txt
+pc_tools/arena_config.json

@@ -10,7 +10,10 @@ Soporta:
 """
 
 import argparse
+import ctypes
+import platform
 import sys
+import time
 from typing import List, Optional, Tuple
 
 from robot_serial import (
@@ -18,34 +21,118 @@ from robot_serial import (
     list_bluetooth_rfcomm_devices,
     list_bluetooth_serial_ports,
     list_candidate_ports,
+    parse_arena_arg,
     parse_rfcomm_target,
+    save_arena_config,
 )
+
+_ANSI_ENABLED = False
+_CODES = {
+    "reset": "\033[0m",
+    "bold": "\033[1m",
+    "dim": "\033[2m",
+    "cyan": "\033[96m",
+    "blue": "\033[94m",
+    "green": "\033[92m",
+    "yellow": "\033[93m",
+    "red": "\033[91m",
+    "white": "\033[97m",
+    "gray": "\033[90m",
+}
+
+
+def init_console_colors(no_color: bool = False) -> bool:
+    """Habilita secuencias ANSI en Windows/Linux si stdout es una terminal."""
+    global _ANSI_ENABLED
+    if no_color or not sys.stdout.isatty():
+        _ANSI_ENABLED = False
+        return False
+    if platform.system() == "Windows":
+        try:
+            k32 = ctypes.windll.kernel32
+            handle = k32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+            mode = ctypes.c_ulong()
+            if k32.GetConsoleMode(handle, ctypes.byref(mode)):
+                k32.SetConsoleMode(handle, mode.value | 0x0004)  # ENABLE_VIRTUAL_TERMINAL_PROCESSING
+                _ANSI_ENABLED = True
+                return True
+        except Exception:
+            _ANSI_ENABLED = False
+            return False
+    _ANSI_ENABLED = True
+    return True
+
+
+def c(text: str, *styles: str) -> str:
+    if not _ANSI_ENABLED or not styles:
+        return text
+    prefix = "".join(_CODES.get(s, "") for s in styles)
+    return f"{prefix}{text}{_CODES['reset']}" if prefix else text
+
+
+def format_rx_line(line: str) -> str:
+    up = line.upper()
+    if any(k in up for k in ("ERR,", "ABORT", "STALL", "UNREACHABLE")):
+        return c(f"<< {line}", "red", "bold")
+    if any(k in up for k in ("BLOCKED", "AVISO", "PAUSED")):
+        return c(f"<< {line}", "yellow")
+    if any(k in up for k in ("ARRIVED", "DONE", "PATH_OK", "ARENA_OK", "CLEAR_MAP_OK", "STOP_OK", "[OK]")):
+        return c(f"<< {line}", "green", "bold")
+    if up.startswith(("STEP,", "NAV_STEP,", "SENSE,", "POSE,")):
+        return c(f"<< {line}", "cyan")
+    return f"<< {line}"
+
+
+def print_banner(target: Optional[str] = None, sketch: Optional[str] = None, status: Optional[str] = None) -> None:
+    line = "=" * 62
+    print(c(line, "blue", "bold"))
+    print(c("  Kit A LaVIRIA · UGTO — Consola Bluetooth HC-05 RFCOMM", "white", "bold"))
+    if target:
+        print(f"  Enlace   : {c(target, 'cyan')}")
+    if sketch:
+        print(f"  Firmware : {c(sketch, 'green', 'bold')}")
+    if status:
+        print(f"  Estado   : {c(status, 'dim')}")
+    print(c(line, "blue", "bold"))
+
+
+def print_command_help() -> None:
+    print(c("\nComandos disponibles:", "white", "bold"))
+    rows = [
+        ("Navegacion A*", "x,y  |  goto X Y  |  goto_cm X Y  |  goto_rel dX dY  |  home"),
+        ("Mapeo y Arena", "explore  |  map  |  arena [1|2|3|1x1|2x2|3x3|cm]  |  cell [15..50]"),
+        ("Calibracion", "align (pared)  |  autocal (giros 90)  |  eeprom (CRC)"),
+        ("Control/Pose", "pose  |  reset_pose  |  status  |  stop  |  help  |  quit"),
+    ]
+    for grp, cmds in rows:
+        print(f"  {c(f'{grp:<14}', 'cyan', 'bold')} {cmds}")
+    print()
 
 
 def print_scan() -> None:
-    print("=== Dispositivos Bluetooth Emparejados (RFCOMM) ===")
+    print(c("=== Dispositivos Bluetooth Emparejados (RFCOMM) ===", "cyan", "bold"))
     bt_devs = list_bluetooth_rfcomm_devices()
     if bt_devs:
         for dev, desc in bt_devs:
-            print(f"  {dev}  ->  {desc}")
+            print(f"  {c(dev, 'green')}  ->  {desc}")
     else:
-        print("  (ninguno detectado)")
+        print(c("  (ninguno detectado)", "gray"))
 
-    print("\n=== Puertos Bluetooth SPP / /dev/rfcomm* ===")
+    print(c("\n=== Puertos Bluetooth SPP / /dev/rfcomm* ===", "cyan", "bold"))
     bt_ports = list_bluetooth_serial_ports()
     if bt_ports:
         for dev, desc in bt_ports:
-            print(f"  {dev}  ->  {desc}")
+            print(f"  {c(dev, 'green')}  ->  {desc}")
     else:
-        print("  (ninguno detectado)")
+        print(c("  (ninguno detectado)", "gray"))
 
-    print("\n=== Puertos USB Serial ===")
+    print(c("\n=== Puertos USB Serial ===", "cyan", "bold"))
     usb_ports = list_candidate_ports()
     if usb_ports:
         for dev, desc in usb_ports:
-            print(f"  {dev}  ->  {desc}")
+            print(f"  {c(dev, 'yellow')}  ->  {desc}")
     else:
-        print("  (ninguno detectado)")
+        print(c("  (ninguno detectado)", "gray"))
 
 
 def resolve_target(args: argparse.Namespace) -> Optional[str]:
@@ -64,7 +151,7 @@ def resolve_target(args: argparse.Namespace) -> Optional[str]:
     options: List[Tuple[str, str]] = bt_devs + bt_ports
 
     if not options:
-        print("No se detectaron dispositivos Bluetooth emparejados ni puertos RFCOMM.")
+        print(c("No se detectaron dispositivos Bluetooth emparejados ni puertos RFCOMM.", "yellow"))
         manual = input("Ingresa MAC Bluetooth (AA:BB:CC:DD:EE:FF) o puerto (/dev/rfcomm0 / COMx): ").strip()
         if not manual:
             return None
@@ -73,16 +160,15 @@ def resolve_target(args: argparse.Namespace) -> Optional[str]:
             return f"rfcomm://{parsed[0]}:{args.channel}"
         return manual
 
-    # Auto-seleccionar si hay exactamente un HC-05/HC-06 o un solo dispositivo Bluetooth
     hc_matches = [t for t in options if any(k in t[1].upper() for k in ("HC-05", "HC05", "HC-06", "HC06", "ROBOT"))]
     if len(hc_matches) == 1 and (
-        args.goto is not None or args.goto_cm is not None or args.explore or args.dump_map or args.autocal
+        args.goto is not None or args.goto_cm is not None or args.explore or args.dump_map or args.autocal or args.arena is not None or args.cell_cm is not None
     ):
         return hc_matches[0][0]
 
-    print("Selecciona el destino Bluetooth RFCOMM:")
+    print(c("Selecciona el destino Bluetooth RFCOMM:", "white", "bold"))
     for idx, (target, desc) in enumerate(options, start=1):
-        print(f"  [{idx}] {target}  ({desc})")
+        print(f"  [{c(str(idx), 'cyan')}] {target}  ({desc})")
     choice = input("Numero (o escribe MAC / puerto directo) [1]: ").strip()
     if not choice:
         return options[0][0]
@@ -97,76 +183,105 @@ def resolve_target(args: argparse.Namespace) -> Optional[str]:
 
 
 def stream_command(robot: RobotSerial, cmd: str, end_prefixes: Tuple[str, ...], timeout: float = 600.0) -> None:
-    print(f">> {cmd}")
+    print(c(f">> {cmd}", "cyan", "bold"))
     robot.send_line(cmd)
-    import time
-
     t0 = time.time()
     last_rx = t0
     try:
         while time.time() - t0 < timeout:
             if time.time() - last_rx >= 45.0:
-                print("[AVISO] Sin respuesta del robot durante 45 s.")
+                print(c("[AVISO] Sin respuesta del robot durante 45 s.", "yellow"))
                 break
             line = robot.read_line(timeout=0.3)
             if not line:
                 continue
             last_rx = time.time()
-            print(f"<< {line}")
+            print(format_rx_line(line))
             if any(line.startswith(p) for p in end_prefixes):
                 break
     except KeyboardInterrupt:
-        print("\n[!] Interrupcion detectada: enviando STOP al robot...")
+        print(c("\n[!] Interrupcion detectada: enviando STOP al robot...", "yellow", "bold"))
         try:
             resp = robot.stop()
             if resp:
-                print(f"<< {resp}")
+                print(format_rx_line(resp))
         except Exception:
             pass
 
 
-def print_ascii_map(robot: RobotSerial) -> None:
-    data = robot.dump_map()
-    print(
-        f"Mapa valido={'SI' if data['valid'] else 'NO'} | "
-        f"celda={data['cell_mm']/10.0:.1f} cm | "
-        f"inicio=({data['start_x']},{data['start_y']},dir={data['start_dir']}) | "
-        f"goal=({data['goal_x']},{data['goal_y']},valid={data['goal_valid']})"
-    )
-    grid = data["grid"]
+def _style_grid_char(ch: str) -> str:
+    if ch == "V":
+        return c(" V", "green", "bold")
+    if ch == "#":
+        return c(" #", "red", "bold")
+    if ch == ".":
+        return c(" .", "white")
+    if ch == "G":
+        return c(" G", "yellow", "bold")
+    if ch == "S":
+        return c(" S", "cyan", "bold")
+    return c(" ?", "gray")
+
+
+def format_ascii_map_lines(data: dict) -> List[str]:
+    lines = [
+        c(
+            f"Mapa valido={'SI' if data['valid'] else 'NO'} | "
+            f"celda={data['cell_mm']/10.0:.1f} cm | "
+            f"inicio=({data['start_x']},{data['start_y']},dir={data['start_dir']}) | "
+            f"goal=({data['goal_x']},{data['goal_y']},valid={data['goal_valid']})",
+            "white",
+            "bold",
+        )
+    ]
+    grid = data.get("grid") or []
     if not grid:
-        print("(mapa vacio)")
-        return
+        lines.append(c("(mapa vacio)", "gray"))
+        return lines
+
     x0 = max(0, min(data["min_x"], data["start_x"]) - 1)
     x1 = min(data["width"] - 1, max(data["max_x"], data["start_x"]) + 1)
     y0 = max(0, min(data["min_y"], data["start_y"]) - 1)
     y1 = min(data["height"] - 1, max(data["max_y"], data["start_y"]) + 1)
-    header = "    " + " ".join(f"{x:2d}" for x in range(x0, x1 + 1))
-    print(header)
+    lines.append("    " + " ".join(c(f"{x:2d}", "gray") for x in range(x0, x1 + 1)))
+
+    gx, gy, gval = data.get("goal_x"), data.get("goal_y"), data.get("goal_valid")
+    sx, sy = data.get("start_x"), data.get("start_y")
     for y in range(y1, y0 - 1, -1):
-        row = " ".join(f" {grid[y][x]}" for x in range(x0, x1 + 1))
-        print(f"{y:2d}: {row}")
+        cells = []
+        for x in range(x0, x1 + 1):
+            ch = grid[y][x]
+            if gval and x == gx and y == gy:
+                ch = "G"
+            elif x == sx and y == sy and ch == "V":
+                ch = "S"
+            cells.append(_style_grid_char(ch))
+        lines.append(c(f"{y:2d}: ", "gray") + " ".join(cells))
+
+    lines.append(
+        f"  Leyenda: {c('S', 'cyan', 'bold')}=Inicio  {c('V', 'green', 'bold')}=Visitada  "
+        f"{c('.', 'white')}=Libre  {c('#', 'red', 'bold')}=Ocupada  "
+        f"{c('?', 'gray')}=Desconocida  {c('G', 'yellow', 'bold')}=Meta"
+    )
+    return lines
+
+
+def print_ascii_map(robot: RobotSerial) -> None:
+    data = robot.dump_map()
+    for ln in format_ascii_map_lines(data):
+        print(ln)
 
 
 def interactive_loop(robot: RobotSerial) -> None:
-    print("\nModo interactivo RFCOMM listo. Comandos:")
-    print("  x,y            -> Envia GOTO,x,y (ej. 12,10)")
-    print("  goto x y       -> Planifica y navega a celda (x,y)")
-    print("  goto_cm x y    -> Navega por desplazamiento en cm desde inicio")
-    print("  explore        -> Ejecuta exploracion autonoma y guarda EEPROM")
-    print("  map            -> Descarga y muestra mapa en ASCII")
-    print("  pose / home    -> Consulta pose actual / regresa al origen")
-    print("  align / autocal-> Alinea frente a pared / autocalibra giros 90 en EEPROM")
-    print("  arena <cm>     -> Limite del area de exploracion (ej. arena 200)")
-    print("  status / stop  -> Estado general / paro de emergencia")
-    print("  quit           -> Salir\n")
+    print_command_help()
 
     nav_ends = ("NAV_ARRIVED,", "NAV_ABORT,", "NAV_PAUSED_D8", "PATH_UNREACHABLE,", "ERR,")
     exp_ends = ("EXPLORE_DONE,", "EXPLORE_ABORT", "EXPLORE_PAUSED_D8", "EXPLORE_STOPPED_SERIAL", "ERR,")
 
     while True:
         try:
-            raw = input("bt-rfcomm> ").strip()
+            prompt = c("bt-rfcomm> ", "cyan", "bold")
+            raw = input(prompt).strip()
         except (EOFError, KeyboardInterrupt):
             print("\nSaliendo...")
             break
@@ -175,6 +290,9 @@ def interactive_loop(robot: RobotSerial) -> None:
         low = raw.lower()
         if low in ("quit", "exit", "q"):
             break
+        if low in ("help", "?"):
+            print_command_help()
+            continue
         if low == "map":
             print_ascii_map(robot)
             continue
@@ -185,13 +303,43 @@ def interactive_loop(robot: RobotSerial) -> None:
             stream_command(robot, "HOME", nav_ends, timeout=180.0)
             continue
         if low == "pose":
-            print("<<", robot.send_and_wait_prefix("GET_POSE", "POSE,", timeout=2.5) or "SIN RESPUESTA")
+            resp = robot.send_and_wait_prefix("GET_POSE", "POSE,", timeout=2.5)
+            print(format_rx_line(resp) if resp else c("<< SIN RESPUESTA", "yellow"))
+            continue
+        if low == "reset_pose":
+            resp = robot.send_and_wait_prefix("RESET_POSE", "POSE,", timeout=2.5)
+            print(format_rx_line(resp) if resp else c("<< SIN RESPUESTA", "yellow"))
+            continue
+        if low == "eeprom":
+            st = robot.test_eeprom()
+            if st is None:
+                print(c("<< EEPROM: SIN RESPUESTA", "yellow"))
+            else:
+                print(c(f"<< EEPROM CRC -> calib={st.get('calib')} map={st.get('map')} goal={st.get('goal')}", "green"))
+            continue
+        if low == "arena":
+            resp = robot.send_and_wait_prefix("SET_ARENA", "ARENA_OK,", timeout=2.5)
+            print(format_rx_line(resp) if resp else c("<< SIN RESPUESTA", "yellow"))
+            continue
+        if low == "cell":
+            cfg = robot.get_config()
+            if cfg:
+                print(c(
+                    f"<< cellSizeCm={cfg.get('cellSizeCm', 30):g} cm | "
+                    f"ticksFwd={int(round(cfg.get('ticksPerCellFwd', 58)))} | "
+                    f"ticksRev={int(round(cfg.get('ticksPerCellRev', 58)))}",
+                    "cyan",
+                ))
+            else:
+                print(c("<< SIN RESPUESTA", "yellow"))
             continue
         if low == "status":
-            print("<<", robot.get_status() or "SIN RESPUESTA")
+            resp = robot.get_status()
+            print(format_rx_line(resp) if resp else c("<< SIN RESPUESTA", "yellow"))
             continue
         if low == "stop":
-            print("<<", robot.stop() or "SIN RESPUESTA")
+            resp = robot.stop()
+            print(format_rx_line(resp) if resp else c("<< SIN RESPUESTA", "yellow"))
             continue
         if low == "align":
             stream_command(robot, "ALIGN_WALL", ("ALIGN_DONE,", "ERR,"), timeout=10.0)
@@ -205,7 +353,34 @@ def interactive_loop(robot: RobotSerial) -> None:
             stream_command(robot, f"GOTO,{parts[0]},{parts[1]}", nav_ends, timeout=180.0)
             continue
         if parts[0].lower() == "arena" and len(parts) == 2:
-            print("<<", robot.send_and_wait_prefix(f"SET_ARENA,{parts[1]}", "ARENA_OK,", timeout=3.0) or "SIN RESPUESTA")
+            cm = parse_arena_arg(parts[1])
+            if cm is None:
+                print(c("[ERROR] Arena invalida. Usa 1/1x1, 2/2x2, 3/3x3 o 90..300 cm.", "red"))
+                continue
+            applied = robot.set_arena(cm)
+            if applied is not None:
+                save_arena_config(applied)
+                print(format_rx_line(f"ARENA_OK,{applied} ({applied / 100:g} x {applied / 100:g} m)"))
+            else:
+                print(c("<< SIN RESPUESTA", "yellow"))
+            continue
+        if parts[0].lower() == "cell" and len(parts) == 2:
+            try:
+                val = float(parts[1])
+            except ValueError:
+                print(c("[ERROR] Valor invalido. Usa cell <15..50>.", "red"))
+                continue
+            res = robot.set_cell_size_cm(val, auto_scale_ticks=True, save_eeprom=True)
+            if res is not None:
+                from robot_serial import load_arena_config
+                save_arena_config(load_arena_config(), cell_cm=res["cellSizeCm"])
+                print(c(
+                    f"<< [OK] Celda={res['cellSizeCm']:g} cm | "
+                    f"Ticks F/B={int(res['ticksPerCellFwd'])}/{int(res['ticksPerCellRev'])}",
+                    "green",
+                ))
+            else:
+                print(c("<< SIN RESPUESTA", "yellow"))
             continue
         if parts[0].lower() == "goto" and len(parts) == 3:
             stream_command(robot, f"GOTO,{parts[1]},{parts[2]}", nav_ends, timeout=180.0)
@@ -222,7 +397,7 @@ def interactive_loop(robot: RobotSerial) -> None:
             ln = robot.read_line(timeout=0.6)
             if not ln:
                 break
-            print(f"<< {ln}")
+            print(format_rx_line(ln))
 
 
 def main() -> int:
@@ -234,32 +409,60 @@ def main() -> int:
     parser.add_argument("--goto", nargs=2, type=int, metavar=("X", "Y"), help="Enviar coordenada de celda (X Y)")
     parser.add_argument("--goto-cm", nargs=2, type=float, metavar=("X_CM", "Y_CM"), help="Enviar destino relativo en cm")
     parser.add_argument("--explore", action="store_true", help="Iniciar exploracion autonoma")
+    parser.add_argument("--arena", type=str, help="Fijar arena (1/1x1, 2/2x2, 3/3x3 o cm) antes de ejecutar")
+    parser.add_argument("--cell-cm", type=float, default=None, help="Fijar cm por celda (15..50) y auto-escalar ticks")
     parser.add_argument("--autocal", action="store_true", help="Auto-calibrar giros 90 frente a una pared y guardar EEPROM")
     parser.add_argument("--dump-map", action="store_true", help="Descargar e imprimir mapa desde EEPROM")
+    parser.add_argument("--no-color", action="store_true", help="Desactivar colores ANSI en terminal")
     args = parser.parse_args()
 
+    init_console_colors(no_color=args.no_color)
+
+    arena_cm: Optional[int] = None
+    if args.arena:
+        arena_cm = parse_arena_arg(args.arena)
+        if arena_cm is None:
+            print(c(f"[ERROR] Arena invalida: {args.arena}. Usa 1/1x1, 2/2x2, 3/3x3 o 90..300 cm.", "red"))
+            return 1
+
     if args.scan:
+        print_banner()
         print_scan()
         return 0
 
     try:
         target = resolve_target(args)
     except ValueError as e:
-        print(f"[ERROR] {e}")
+        print(c(f"[ERROR] {e}", "red"))
         return 1
 
     if not target:
-        print("No se selecciono ningun destino Bluetooth.")
+        print(c("No se selecciono ningun destino Bluetooth.", "yellow"))
         return 1
 
-    print(f"Conectando a {target} ...")
+    print(c(f"Conectando a {target} ...", "cyan"))
     robot = RobotSerial(port=target)
     try:
         sketch = robot.connect()
-        print(f"[OK] Conectado a {target} | Firmware: {sketch}")
         status = robot.get_status()
-        if status:
-            print(f"<< {status}")
+        print_banner(target=target, sketch=sketch, status=status)
+
+        if arena_cm is not None:
+            applied = robot.set_arena(arena_cm)
+            if applied is not None:
+                save_arena_config(applied)
+                print(format_rx_line(f"ARENA_OK,{applied} ({applied / 100:g} x {applied / 100:g} m)"))
+
+        if args.cell_cm is not None:
+            res = robot.set_cell_size_cm(args.cell_cm, auto_scale_ticks=True, save_eeprom=True)
+            if res is not None:
+                from robot_serial import load_arena_config
+                save_arena_config(arena_cm or load_arena_config(), cell_cm=res["cellSizeCm"])
+                print(c(
+                    f"<< [OK] Celda={res['cellSizeCm']:g} cm | "
+                    f"Ticks F/B={int(res['ticksPerCellFwd'])}/{int(res['ticksPerCellRev'])}",
+                    "green",
+                ))
 
         nav_ends = ("NAV_ARRIVED,", "NAV_ABORT,", "NAV_PAUSED_D8", "PATH_UNREACHABLE,", "ERR,")
         exp_ends = ("EXPLORE_DONE,", "EXPLORE_ABORT", "EXPLORE_PAUSED_D8", "EXPLORE_STOPPED_SERIAL", "ERR,")
@@ -276,11 +479,13 @@ def main() -> int:
         elif args.goto_cm is not None:
             xcm, ycm = args.goto_cm
             stream_command(robot, f"GOTO_CM,{xcm},{ycm}", nav_ends, timeout=180.0)
+        elif arena_cm is not None or args.cell_cm is not None:
+            pass
         else:
             interactive_loop(robot)
         return 0
     except Exception as e:
-        print(f"[ERROR] {e}")
+        print(c(f"[ERROR] {e}", "red", "bold"))
         return 1
     finally:
         robot.close()

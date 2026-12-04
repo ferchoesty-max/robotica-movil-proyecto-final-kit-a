@@ -3,7 +3,7 @@
  * Firmware unificado para Kit A (LaVIRIA - UGTO):
  *   - Diagnostico de hardware, prueba de motores, sintonizacion PID y EEPROM
  *   - Exploracion autonoma 4-vecinos con mapa de ocupacion en EEPROM
- *   - Planificacion BFS y navegacion autonoma por coordenadas (USB + Bluetooth HC-05)
+ *   - Planificacion A* y navegacion autonoma por coordenadas (USB + Bluetooth HC-05)
  *
  * Comunicacion dual simultanea:
  *   - USB (CH340):        Serial   @ 115200 8N1
@@ -23,6 +23,11 @@
 #include <MotionPrimitives.h>
 #include <OccupancyMap.h>
 #include <PathPlanner.h>
+#include "ArenaConfig.h"
+
+#ifndef ARENA_DEFAULT_CM
+#define ARENA_DEFAULT_CM 200
+#endif
 
 SoftwareSerial btSerial(RobotPins::BT_RX_PIN, RobotPins::BT_TX_PIN);
 
@@ -44,7 +49,7 @@ GoalStorage goalStore;
 uint8_t curX = START_X;
 uint8_t curY = START_Y;
 uint8_t curDir = START_DIR;
-uint16_t arenaMaxCm = 200;
+uint16_t arenaMaxCm = ARENA_DEFAULT_CM; // 100/200/300 segun 01_compilar_y_subir_todo.bat
 
 bool streamUsb = false;
 bool streamBt = false;
@@ -357,7 +362,8 @@ void printStatus(Stream &out) {
   out.print(goalStore.valid ? 1 : 0); out.print(':');
   out.print(goalStore.goalX); out.print(':');
   out.print(goalStore.goalY);
-  out.print(F(",d8=")); out.println(digitalRead(RobotPins::MODE_PIN));
+  out.print(F(",d8=")); out.print(digitalRead(RobotPins::MODE_PIN));
+  out.print(F(",arena=")); out.println(arenaMaxCm);
 }
 
 static inline float absF(float v) {
@@ -874,7 +880,7 @@ __attribute__((noinline)) void handleGotoGrid(Stream &out, int16_t gx, int16_t g
 
 __attribute__((noinline)) void printHelp(Stream &out) {
   out.println(F("CMDS: PING,STATUS,STOP,SENS,STREAM_SENS,MOT,PID_TEST,PRIM,ALIGN_WALL,AUTOCAL_TURN,GET_CFG,SET_CFG,SAVE_CFG,RESET_CFG,TEST_EEPROM,RESET_TICKS"));
-  out.println(F("MAP/NAV: START_EXPLORE,DUMP_MAP,CLEAR_MAP,GET_POSE,SET_POSE,RESET_POSE,SET_GOAL,PLAN,RUN_NAV,GOTO,GOTO_REL,GOTO_CM,HOME"));
+  out.println(F("MAP/NAV: START_EXPLORE,DUMP_MAP,CLEAR_MAP,GET_POSE,SET_POSE,RESET_POSE,SET_GOAL,PLAN,RUN_NAV,GOTO,GOTO_REL,GOTO_CM,HOME,SET_ARENA"));
 }
 
 void handleCommand(Stream &out, char *line) {
@@ -1097,15 +1103,14 @@ void handleCommand(Stream &out, char *line) {
   } else if (strcmp_P(tok0, PSTR("AUTOCAL_TURN")) == 0) {
     runAutoCalTurns();
   } else if (strcmp_P(tok0, PSTR("SET_ARENA")) == 0) {
+    // Sin argumento solo consulta el valor actual
     char *tcm = strtok(nullptr, ", \t");
-    if (!tcm) {
-      out.println(F("ERR,ARGS"));
-      return;
+    if (tcm) {
+      int16_t cm = atoi(tcm);
+      if (cm < 90) cm = 90;
+      if (cm > 300) cm = 300;
+      arenaMaxCm = static_cast<uint16_t>(cm);
     }
-    int16_t cm = atoi(tcm);
-    if (cm < 90) cm = 90;
-    if (cm > 300) cm = 300;
-    arenaMaxCm = static_cast<uint16_t>(cm);
     out.print(F("ARENA_OK,"));
     out.println(arenaMaxCm);
   } else {
@@ -1142,7 +1147,8 @@ void setup() {
   curY = occMap.startY;
   curDir = occMap.startDir;
 
-  dualOut.println(F("READY,ROBOT_KIT_A"));
+  dualOut.print(F("READY,ROBOT_KIT_A,ARENA="));
+  dualOut.println(arenaMaxCm);
 }
 
 void loop() {

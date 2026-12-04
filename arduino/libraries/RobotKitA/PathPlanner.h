@@ -19,8 +19,6 @@ namespace PathPlanner {
 constexpr int8_t DX[4] = {  0,  1,  0, -1 };
 constexpr int8_t DY[4] = {  1,  0, -1,  0 };
 
-constexpr uint16_t BFS_QUEUE_CAP = 160;
-
 inline uint16_t packXY(uint8_t x, uint8_t y) {
   return static_cast<uint16_t>(y) * GRID_W + x;
 }
@@ -30,9 +28,10 @@ inline void unpackXY(uint16_t idx, uint8_t &x, uint8_t &y) {
   x = static_cast<uint8_t>(idx % GRID_W);
 }
 
-// Nucleo BFS compartido (4-vecinos con preferencia por seguir recto).
-// frontierMode=false busca (gx, gy); frontierMode=true busca frontera cercana.
-__attribute__((noinline)) inline PlanResult bfsCore(
+// Nucleo A* compartido (4-vecinos, costo por paso=2, penalizacion por giro=1).
+// frontierMode=false: A* con heuristica Manhattan hacia (gx, gy).
+// frontierMode=true: Dijkstra (h=0) hacia la celda frontera mas cercana.
+__attribute__((noinline)) inline PlanResult astarCore(
     const OccupancyMap &map, uint16_t cellSizeMm,
     uint8_t sx, uint8_t sy, uint8_t startDir,
     bool frontierMode, uint8_t gx, uint8_t gy,
@@ -59,35 +58,71 @@ __attribute__((noinline)) inline PlanResult bfsCore(
 
   float cellSizeCm = static_cast<float>(cellSizeMm) * 0.1f;
 
-  uint8_t visited[56];    // 441 bits -> 56 bytes
-  uint8_t parentDir[111]; // 2 bits por celda -> 111 bytes
-  uint16_t queue[BFS_QUEUE_CAP];
+  uint8_t gScore[GRID_CELLS]; // 441 bytes (0xFF = infinito)
+  uint8_t open[56];           // 441 bits -> 56 bytes
+  uint8_t closed[56];         // 441 bits -> 56 bytes
+  uint8_t parentDir[111];     // 2 bits por celda -> 111 bytes
 
-  memset(visited, 0, sizeof(visited));
+  memset(gScore, 0xFF, sizeof(gScore));
+  memset(open, 0, sizeof(open));
+  memset(closed, 0, sizeof(closed));
   memset(parentDir, 0, sizeof(parentDir));
 
-  uint16_t head = 0, tail = 0;
-  uint16_t startIdx = packXY(sx, sy);
-  visited[startIdx >> 3] |= (1 << (startIdx & 7));
-  queue[tail++] = startIdx;
+  uint16_t startIdx  = packXY(sx, sy);
+  uint16_t targetIdx = packXY(gx, gy);
+  gScore[startIdx] = 0;
+  open[startIdx >> 3] |= (1 << (startIdx & 7));
 
   bool found = false;
   uint16_t goalIdx = startIdx;
-  uint16_t targetIdx = packXY(gx, gy);
 
-  while (head != tail) {
-    uint16_t curIdx = queue[head];
-    head = (head + 1) % BFS_QUEUE_CAP;
+  while (true) {
+    uint16_t bestIdx = 0xFFFF;
+    uint16_t bestF   = 0xFFFF;
+    uint16_t bestH   = 0xFFFF;
+
+    for (uint8_t b = 0; b < sizeof(open); ++b) {
+      uint8_t mask = open[b];
+      if (mask == 0) continue;
+      for (uint8_t bit = 0; bit < 8; ++bit) {
+        if ((mask & (1 << bit)) == 0) continue;
+        uint16_t idx = (static_cast<uint16_t>(b) << 3) | bit;
+        if (idx >= GRID_CELLS) break;
+
+        uint16_t h = 0;
+        if (!frontierMode) {
+          uint8_t cx, cy;
+          unpackXY(idx, cx, cy);
+          int16_t mdx = static_cast<int16_t>(cx) - static_cast<int16_t>(gx);
+          int16_t mdy = static_cast<int16_t>(cy) - static_cast<int16_t>(gy);
+          if (mdx < 0) mdx = -mdx;
+          if (mdy < 0) mdy = -mdy;
+          h = static_cast<uint16_t>(2 * (mdx + mdy));
+        }
+
+        uint16_t f = static_cast<uint16_t>(gScore[idx]) + h;
+        if (f < bestF || (f == bestF && h < bestH)) {
+          bestF   = f;
+          bestH   = h;
+          bestIdx = idx;
+        }
+      }
+    }
+
+    if (bestIdx == 0xFFFF) break;
+
+    open[bestIdx >> 3] &= ~(1 << (bestIdx & 7));
+    closed[bestIdx >> 3] |= (1 << (bestIdx & 7));
 
     if (!frontierMode) {
-      if (curIdx == targetIdx) {
-        goalIdx = curIdx;
+      if (bestIdx == targetIdx) {
+        goalIdx = bestIdx;
         found = true;
         break;
       }
-    } else if (curIdx != startIdx) {
+    } else if (bestIdx != startIdx) {
       uint8_t cx, cy;
-      unpackXY(curIdx, cx, cy);
+      unpackXY(bestIdx, cx, cy);
       CellState st = map.getCell(cx, cy);
       bool isFrontier = (st == CELL_FREE);
       if (!isFrontier && st == CELL_VISITED) {
@@ -102,39 +137,39 @@ __attribute__((noinline)) inline PlanResult bfsCore(
         }
       }
       if (isFrontier) {
-        goalIdx = curIdx;
+        goalIdx = bestIdx;
         found = true;
         break;
       }
     }
 
     uint8_t cx, cy;
-    unpackXY(curIdx, cx, cy);
+    unpackXY(bestIdx, cx, cy);
 
     uint8_t inDir = startDir;
-    if (curIdx != startIdx) {
-      inDir = (parentDir[curIdx >> 2] >> ((curIdx & 3) * 2)) & 0x03;
+    if (bestIdx != startIdx) {
+      inDir = (parentDir[bestIdx >> 2] >> ((bestIdx & 3) * 2)) & 0x03;
     }
 
-    for (uint8_t k = 0; k < 4; ++k) {
-      uint8_t d = (inDir + k) & 0x03;
+    for (uint8_t d = 0; d < 4; ++d) {
       int16_t nx = static_cast<int16_t>(cx) + DX[d];
       int16_t ny = static_cast<int16_t>(cy) + DY[d];
       if (!map.inBounds(nx, ny)) continue;
       if (!map.isTraversable(static_cast<uint8_t>(nx), static_cast<uint8_t>(ny))) continue;
 
       uint16_t nIdx = packXY(static_cast<uint8_t>(nx), static_cast<uint8_t>(ny));
-      if (visited[nIdx >> 3] & (1 << (nIdx & 7))) continue;
+      if (closed[nIdx >> 3] & (1 << (nIdx & 7))) continue;
 
-      uint16_t nextTail = (tail + 1) % BFS_QUEUE_CAP;
-      if (nextTail == head) continue;
+      uint16_t candG = static_cast<uint16_t>(gScore[bestIdx]) + 2U + ((d != inDir) ? 1U : 0U);
+      if (candG >= 255U) continue;
 
-      visited[nIdx >> 3] |= (1 << (nIdx & 7));
-      uint8_t &pb = parentDir[nIdx >> 2];
-      uint8_t sh = (nIdx & 3) * 2;
-      pb = (pb & ~(0x03 << sh)) | ((d & 0x03) << sh);
-      queue[tail] = nIdx;
-      tail = nextTail;
+      if (static_cast<uint8_t>(candG) < gScore[nIdx]) {
+        gScore[nIdx] = static_cast<uint8_t>(candG);
+        uint8_t &pb = parentDir[nIdx >> 2];
+        uint8_t sh = (nIdx & 3) * 2;
+        pb = (pb & ~(0x03 << sh)) | ((d & 0x03) << sh);
+        open[nIdx >> 3] |= (1 << (nIdx & 7));
+      }
     }
   }
 
@@ -168,7 +203,7 @@ inline PlanResult planPath(const OccupancyMap &map,
                            uint8_t gx, uint8_t gy,
                            uint8_t *outDirs, uint8_t maxSteps, uint8_t &outLen) {
   uint8_t fx = 0, fy = 0;
-  return bfsCore(map, map.cellMm, sx, sy, startDir, false, gx, gy, fx, fy, outDirs, maxSteps, outLen);
+  return astarCore(map, map.cellMm, sx, sy, startDir, false, gx, gy, fx, fy, outDirs, maxSteps, outLen);
 }
 
 inline bool findNearestFrontier(const OccupancyMap &map, uint16_t cellSizeMm,
@@ -176,7 +211,7 @@ inline bool findNearestFrontier(const OccupancyMap &map, uint16_t cellSizeMm,
                                 uint8_t &targetX, uint8_t &targetY,
                                 uint8_t *outDirs, uint8_t maxSteps, uint8_t &outLen,
                                 uint16_t arenaMaxCm = 200) {
-  return bfsCore(map, cellSizeMm, sx, sy, startDir, true, 0, 0, targetX, targetY, outDirs, maxSteps, outLen, arenaMaxCm) == PLAN_OK;
+  return astarCore(map, cellSizeMm, sx, sy, startDir, true, 0, 0, targetX, targetY, outDirs, maxSteps, outLen, arenaMaxCm) == PLAN_OK;
 }
 
 } // namespace PathPlanner

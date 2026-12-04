@@ -3,7 +3,7 @@
 - **Alumno:** Fernando Daniel Tolentino Uribe (NUA: `395108`)
 - **Profesor:** Dr. Juan Pablo I. Ramírez Paredes
 - **Plataforma:** Robot diferencial 2WD **Kit A (LaVIRIA)** — Arduino Uno + Sensor Shield v5.0 + L298N
-- **Estado actual:** Implementación base y pruebas PID en banco completas; **en pausa por reemplazo de sensor ultrasónico izquierdo (`HC-SR04 · 1`, sufrió corto/sobrecalentamiento por `Echo` en `V13`)**. Ver lista de compra y conexión segura en [`docs/compras_electronicos.md`](docs/compras_electronicos.md).
+- **Estado actual:** Firmware único `robot_kit_a` operativo por USB (`115200` bps) y Bluetooth HC-05 RFCOMM (`9600` bps) con planificador **A\***, selector de arena `1x1 / 2x2 / 3x3 m` y tamaño de celda configurable (`15–50 cm`, auto-escalado de ticks) desde `01_compilar_y_subir_todo.bat` y las GUIs con diseño **UGTO · LaVIRIA**. Listo para calibración en piso y pruebas de exploración/navegación. Ver también [`PROMPTS_DISENO_PY.md`](PROMPTS_DISENO_PY.md).
 - **Repositorio GitHub (público, rama `main`):** `https://github.com/ferchoesty-max/robotica-movil-proyecto-final-kit-a`
 
 ---
@@ -22,6 +22,7 @@
 ```text
 PROYECTOFINAL/
 ├── INDICE.md                                  # Este índice maestro
+├── PROMPTS_DISENO_PY.md                       # Prompts listos para rediseñar visualmente pc_tools/*.py
 ├── _agents/
 │   ├── memoria_contexto.md                    # Memoria persistente híbrida local
 │   ├── rules/
@@ -30,8 +31,10 @@ PROYECTOFINAL/
 │       └── guardar_memoria/
 │           └── SKILL.md                       # Skill local de guardado de memoria
 ├── arduino/
-│   ├── libraries/RobotKitA/                   # Librería compartida (config, HW, PID, primitivas, mapa, BFS)
-│   └── robot_kit_a/                           # Firmware único unificado (USB 115200 + HC-05 BT 9600)
+│   ├── libraries/RobotKitA/                   # Librería compartida (config, HW, PID, primitivas, mapa, A*)
+│   └── robot_kit_a/
+│       ├── ArenaConfig.h                      # Arena por defecto (100/200/300 cm) generada por .bat 01
+│       └── robot_kit_a.ino                    # Firmware único unificado (USB 115200 + HC-05 BT 9600)
 ├── docs/
 │   ├── compras_electronicos.md                # Refacción requerida (Steren ARD-350 / HC-SR04) y conexión segura
 │   └── HARDWARE_Y_CONEXIONES.md               # Ficha técnica verificada del robot
@@ -40,12 +43,13 @@ PROYECTOFINAL/
 │   └── backup_original_eeprom.hex             # Respaldo EEPROM original (1024 B)
 ├── pc_tools/
 │   ├── robot_serial.py                        # Auto-detección CH340 + cliente USB (115200) y BT RFCOMM (9600)
-│   ├── banco_pruebas_gui.py                   # GUI Tkinter+Matplotlib para hardware, PID y primitivas
-│   ├── visor_mapa_gui.py                      # GUI visor de mapa EEPROM, exploración y navegación (USB/RFCOMM)
+│   ├── ui_widgets.py                          # Sistema de diseño UGTO LaVIRIA (HeaderBar, cards, SliderField, DistanceBar)
+│   ├── banco_pruebas_gui.py                   # GUI Tkinter+Matplotlib: hardware, PID (Ess/Mp/tr/ts), velocidad y cm/celda
+│   ├── visor_mapa_gui.py                      # GUI visor de mapa EEPROM, arena 1x1/2x2/3x3, cm/celda y A*
 │   └── bt_rfcomm_nav.py                       # CLI RFCOMM (Windows/Linux) para explorar y enviar coordenadas
 ├── scripts_bat/
-│   ├── 01_compilar_y_subir_todo.bat           # Compila y sube el firmware único robot_kit_a
-│   ├── 02_abrir_banco_pruebas.bat             # Abre banco de pruebas PID sin recompilar
+│   ├── 01_compilar_y_subir_todo.bat           # Selecciona mapa (1x1/2x2/3x3 m) y cm/celda, compila y sube robot_kit_a
+│   ├── 02_abrir_banco_pruebas.bat             # Abre banco de pruebas PID y deslizadores de velocidad
 │   ├── 03_visor_mapa_y_navegacion.bat         # Abre visor de mapa y navegación (USB o BT RFCOMM)
 │   ├── 04_enviar_coordenadas_bt_rfcomm.bat    # Abre consola/CLI Bluetooth HC-05 por RFCOMM
 │   └── 99_restaurar_original.bat              # Restaura respaldos originales de fábrica

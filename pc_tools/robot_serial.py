@@ -5,6 +5,8 @@ y comunicacion serial / Bluetooth RFCOMM con el firmware unificado robot_kit_a.
 """
 
 import argparse
+import json
+import math
 import os
 import platform
 import re
@@ -23,6 +25,96 @@ CH340_VID = 0x1A86
 CH340_PID = 0x7523
 DEFAULT_BAUD = 115200
 BT_SPP_BAUD = 9600
+
+# Tamano de arena y celda elegido en 01_compilar_y_subir_todo.bat o en las GUIs
+ARENA_CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "arena_config.json")
+ARENA_PRESETS: List[Tuple[int, str]] = [(100, "1 x 1 m"), (200, "2 x 2 m"), (300, "3 x 3 m")]
+CELL_PRESETS: List[float] = [20.0, 25.0, 30.0, 40.0]
+
+
+def load_arena_config(default_cm: int = 200) -> int:
+    """Lee arena_cm desde pc_tools/arena_config.json."""
+    try:
+        with open(ARENA_CONFIG_PATH, "r", encoding="utf-8") as f:
+            cm = int(json.load(f).get("arena_cm", default_cm))
+        return max(90, min(300, cm))
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return default_cm
+
+
+def load_cell_config(default_cm: float = 30.0) -> float:
+    """Lee cell_cm desde pc_tools/arena_config.json limitado a [15, 50] cm."""
+    try:
+        with open(ARENA_CONFIG_PATH, "r", encoding="utf-8") as f:
+            cell = float(json.load(f).get("cell_cm", default_cm))
+        return max(15.0, min(50.0, round(cell, 1)))
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return default_cm
+
+
+def save_arena_config(cm: int, cell_cm: Optional[float] = None) -> None:
+    """Guarda pc_tools/arena_config.json conservando cell_cm si no se especifica."""
+    clamped = max(90, min(300, int(cm)))
+    label = f"{clamped / 100:g}x{clamped / 100:g} m"
+    cell_val = load_cell_config() if cell_cm is None else max(15.0, min(50.0, round(float(cell_cm), 1)))
+    try:
+        with open(ARENA_CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump({"arena_cm": clamped, "label": label, "cell_cm": cell_val}, f)
+    except OSError:
+        pass
+
+
+def compute_scaled_cell_ticks(
+    old_cell_cm: float,
+    new_cell_cm: float,
+    old_fwd: float,
+    old_rev: float,
+    wheel_diam_cm: float = 6.5,
+    use_change_edges: int = 1,
+) -> Tuple[int, int]:
+    """Escala ticksPerCellFwd/Rev proporcionalmente al cambiar cm por celda."""
+    new_cell = max(15.0, min(50.0, float(new_cell_cm)))
+    if old_cell_cm >= 5.0 and old_fwd >= 5 and old_rev >= 5:
+        ratio = new_cell / float(old_cell_cm)
+        new_fwd = int(round(float(old_fwd) * ratio))
+        new_rev = int(round(float(old_rev) * ratio))
+    else:
+        edges = 40 if int(use_change_edges) else 20
+        diam = wheel_diam_cm if wheel_diam_cm > 1.0 else 6.5
+        cm_per_tick = (math.pi * diam) / float(edges)
+        est = int(round(new_cell / cm_per_tick))
+        new_fwd = est
+        new_rev = est
+    return max(10, min(300, new_fwd)), max(10, min(300, new_rev))
+
+
+def parse_arena_arg(raw: str) -> Optional[int]:
+    """Convierte '1'/'1x1'/'1x1m'/'100', '2'/'2x2'/'200', '3'/'3x3'/'300' o cm (90..300) a cm."""
+    t = (raw or "").strip().lower().replace(" ", "")
+    presets = {
+        "1": 100, "1x1": 100, "1x1m": 100, "100": 100,
+        "2": 200, "2x2": 200, "2x2m": 200, "200": 200,
+        "3": 300, "3x3": 300, "3x3m": 300, "300": 300,
+    }
+    if t in presets:
+        return presets[t]
+    try:
+        val = int(t)
+        return val if 90 <= val <= 300 else None
+    except ValueError:
+        return None
+
+
+def parse_status_line(line: str) -> Dict[str, str]:
+    """'STATUS,pose=10:10:0,map=1,goal=1:10:10,d8=1,arena=200' -> dict."""
+    out: Dict[str, str] = {}
+    if not line or not line.startswith("STATUS,"):
+        return out
+    for item in line.split(",")[1:]:
+        if "=" in item:
+            k, v = item.split("=", 1)
+            out[k.strip()] = v.strip()
+    return out
 
 _MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
 _RFCOMM_URL_RE = re.compile(
@@ -399,6 +491,79 @@ class RobotSerial:
     def get_status(self) -> Optional[str]:
         return self.send_and_wait_prefix("STATUS", "STATUS,", timeout=2.5)
 
+    def get_arena(self) -> Optional[int]:
+        """Arena actual en cm (None si el firmware es anterior y no la reporta)."""
+        st = parse_status_line(self.get_status() or "")
+        try:
+            return int(st["arena"]) if "arena" in st else None
+        except ValueError:
+            return None
+
+    def set_arena(self, cm: int) -> Optional[int]:
+        resp = self.send_and_wait_prefix(f"SET_ARENA,{int(cm)}", "ARENA_OK,", timeout=3.0)
+        if not resp:
+            return None
+        try:
+            return int(resp.split(",")[1])
+        except (IndexError, ValueError):
+            return None
+
+    def test_eeprom(self) -> Optional[Dict[str, bool]]:
+        """Consulta TEST_EEPROM y devuelve {'calib': bool, 'map': bool, 'goal': bool}."""
+        resp = self.send_and_wait_prefix("TEST_EEPROM", "EEPROM_STATUS,", timeout=2.5)
+        if not resp:
+            return None
+        res: Dict[str, bool] = {}
+        for item in resp.split(",")[1:]:
+            if "=" in item:
+                k, v = item.split("=", 1)
+                res[k.strip()] = (v.strip() == "1")
+        return res if res else None
+
+    def set_cell_size_cm(
+        self,
+        cell_cm: float,
+        auto_scale_ticks: bool = True,
+        save_eeprom: bool = True,
+    ) -> Optional[Dict[str, float]]:
+        """Fija cellSizeCm (15..50), auto-escala ticksPerCellFwd/Rev y opcionalmente guarda EEPROM."""
+        target_cm = max(15.0, min(50.0, round(float(cell_cm), 1)))
+        cfg = self.get_config() if auto_scale_ticks else {}
+        old_cell = float(cfg.get("cellSizeCm", 30.0))
+        old_fwd = float(cfg.get("ticksPerCellFwd", 58))
+        old_rev = float(cfg.get("ticksPerCellRev", 58))
+
+        if cfg and abs(old_cell - target_cm) < 0.05:
+            return {
+                "cellSizeCm": old_cell,
+                "ticksPerCellFwd": int(round(old_fwd)),
+                "ticksPerCellRev": int(round(old_rev)),
+                "saved": False,
+                "unchanged": True,
+            }
+
+        new_fwd, new_rev = compute_scaled_cell_ticks(
+            old_cell,
+            target_cm,
+            old_fwd,
+            old_rev,
+            float(cfg.get("wheelDiameterCm", 6.5)),
+            int(round(cfg.get("useChangeEdges", 1))),
+        )
+        if not self.set_config("cellSizeCm", target_cm):
+            return None
+        if auto_scale_ticks:
+            self.set_config("ticksPerCellFwd", new_fwd)
+            self.set_config("ticksPerCellRev", new_rev)
+        saved = self.save_config() if save_eeprom else False
+        return {
+            "cellSizeCm": target_cm,
+            "ticksPerCellFwd": new_fwd if auto_scale_ticks else int(round(old_fwd)),
+            "ticksPerCellRev": new_rev if auto_scale_ticks else int(round(old_rev)),
+            "saved": saved,
+            "unchanged": False,
+        }
+
     def get_pose(self) -> Optional[Tuple[int, int, int]]:
         resp = self.send_and_wait_prefix("GET_POSE", "POSE,", timeout=2.5)
         if not resp:
@@ -486,7 +651,36 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Utilidad serial/RFCOMM para Robot Kit A LaVIRIA")
     parser.add_argument("--detect-port", action="store_true", help="Imprime el puerto USB detectado y sale")
     parser.add_argument("--list", action="store_true", help="Lista puertos USB y transportes Bluetooth")
+    parser.add_argument("--status", action="store_true", help="Conecta, imprime PING/STATUS (incluye arena) y sale")
+    parser.add_argument("--set-cell-cm", type=float, default=None, help="Fija cm por celda (15..50) y auto-escala ticks en EEPROM")
+    parser.add_argument("--port", type=str, default=None, help="Puerto o rfcomm://MAC (por defecto auto-deteccion USB)")
     args = parser.parse_args()
+
+    if args.status or args.set_cell_cm is not None:
+        try:
+            rs = RobotSerial(port=args.port)
+            sketch = rs.connect()
+            cell_res = None
+            if args.set_cell_cm is not None:
+                cell_res = rs.set_cell_size_cm(args.set_cell_cm, auto_scale_ticks=True, save_eeprom=True)
+            status = rs.get_status() or ""
+            rs.close()
+        except Exception as e:
+            print(f"[ERROR] {e}")
+            return 1
+        st = parse_status_line(status)
+        print(f"[OK] Firmware: {sketch}")
+        print(f"     {status or 'STATUS sin respuesta'}")
+        if "arena" in st:
+            cm = int(st["arena"])
+            print(f"     Arena activa en el robot: {cm} cm = {cm / 100:g} x {cm / 100:g} m")
+        if cell_res is not None:
+            print(
+                f"     Celda activa: {cell_res['cellSizeCm']:g} cm | "
+                f"Ticks F/B: {int(cell_res['ticksPerCellFwd'])}/{int(cell_res['ticksPerCellRev'])} "
+                f"({'sin cambios' if cell_res.get('unchanged') else ('EEPROM OK' if cell_res.get('saved') else 'RAM')})"
+            )
+        return 0 if status else 1
 
     if args.list:
         print("=== Puertos USB / Serial ===")
