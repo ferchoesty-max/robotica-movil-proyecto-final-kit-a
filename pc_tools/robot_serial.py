@@ -441,6 +441,7 @@ def parse_map_lines(lines: List[str]) -> dict:
         "goal_valid": 0,
         "goal_x": 10,
         "goal_y": 10,
+        "received_meta": False,
         "grid": [],
     }
     rows: Dict[int, str] = {}
@@ -448,6 +449,7 @@ def parse_map_lines(lines: List[str]) -> dict:
         if ln.startswith("MAP_META,"):
             p = ln.split(",")
             if len(p) >= 12:
+                data["received_meta"] = True
                 data["width"] = int(p[1])
                 data["height"] = int(p[2])
                 data["cell_mm"] = int(p[3])

@@ -75,7 +75,9 @@ def resolve_target(args: argparse.Namespace) -> Optional[str]:
 
     # Auto-seleccionar si hay exactamente un HC-05/HC-06 o un solo dispositivo Bluetooth
     hc_matches = [t for t in options if any(k in t[1].upper() for k in ("HC-05", "HC05", "HC-06", "HC06", "ROBOT"))]
-    if len(hc_matches) == 1 and (args.goto is not None or args.goto_cm is not None or args.explore or args.dump_map):
+    if len(hc_matches) == 1 and (
+        args.goto is not None or args.goto_cm is not None or args.explore or args.dump_map or args.autocal
+    ):
         return hc_matches[0][0]
 
     print("Selecciona el destino Bluetooth RFCOMM:")
@@ -94,17 +96,22 @@ def resolve_target(args: argparse.Namespace) -> Optional[str]:
     return choice
 
 
-def stream_command(robot: RobotSerial, cmd: str, end_prefixes: Tuple[str, ...], timeout: float = 180.0) -> None:
+def stream_command(robot: RobotSerial, cmd: str, end_prefixes: Tuple[str, ...], timeout: float = 600.0) -> None:
     print(f">> {cmd}")
     robot.send_line(cmd)
     import time
 
     t0 = time.time()
+    last_rx = t0
     try:
         while time.time() - t0 < timeout:
+            if time.time() - last_rx >= 45.0:
+                print("[AVISO] Sin respuesta del robot durante 45 s.")
+                break
             line = robot.read_line(timeout=0.3)
             if not line:
                 continue
+            last_rx = time.time()
             print(f"<< {line}")
             if any(line.startswith(p) for p in end_prefixes):
                 break
@@ -149,6 +156,8 @@ def interactive_loop(robot: RobotSerial) -> None:
     print("  explore        -> Ejecuta exploracion autonoma y guarda EEPROM")
     print("  map            -> Descarga y muestra mapa en ASCII")
     print("  pose / home    -> Consulta pose actual / regresa al origen")
+    print("  align / autocal-> Alinea frente a pared / autocalibra giros 90 en EEPROM")
+    print("  arena <cm>     -> Limite del area de exploracion (ej. arena 200)")
     print("  status / stop  -> Estado general / paro de emergencia")
     print("  quit           -> Salir\n")
 
@@ -170,7 +179,7 @@ def interactive_loop(robot: RobotSerial) -> None:
             print_ascii_map(robot)
             continue
         if low == "explore":
-            stream_command(robot, "START_EXPLORE", exp_ends, timeout=300.0)
+            stream_command(robot, "START_EXPLORE", exp_ends, timeout=600.0)
             continue
         if low == "home":
             stream_command(robot, "HOME", nav_ends, timeout=180.0)
@@ -184,10 +193,19 @@ def interactive_loop(robot: RobotSerial) -> None:
         if low == "stop":
             print("<<", robot.stop() or "SIN RESPUESTA")
             continue
+        if low == "align":
+            stream_command(robot, "ALIGN_WALL", ("ALIGN_DONE,", "ERR,"), timeout=10.0)
+            continue
+        if low == "autocal":
+            stream_command(robot, "AUTOCAL_TURN", ("AUTOCAL_DONE,", "AUTOCAL_ERR,", "ERR,"), timeout=90.0)
+            continue
 
         parts = raw.replace(",", " ").split()
         if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
             stream_command(robot, f"GOTO,{parts[0]},{parts[1]}", nav_ends, timeout=180.0)
+            continue
+        if parts[0].lower() == "arena" and len(parts) == 2:
+            print("<<", robot.send_and_wait_prefix(f"SET_ARENA,{parts[1]}", "ARENA_OK,", timeout=3.0) or "SIN RESPUESTA")
             continue
         if parts[0].lower() == "goto" and len(parts) == 3:
             stream_command(robot, f"GOTO,{parts[1]},{parts[2]}", nav_ends, timeout=180.0)
@@ -216,6 +234,7 @@ def main() -> int:
     parser.add_argument("--goto", nargs=2, type=int, metavar=("X", "Y"), help="Enviar coordenada de celda (X Y)")
     parser.add_argument("--goto-cm", nargs=2, type=float, metavar=("X_CM", "Y_CM"), help="Enviar destino relativo en cm")
     parser.add_argument("--explore", action="store_true", help="Iniciar exploracion autonoma")
+    parser.add_argument("--autocal", action="store_true", help="Auto-calibrar giros 90 frente a una pared y guardar EEPROM")
     parser.add_argument("--dump-map", action="store_true", help="Descargar e imprimir mapa desde EEPROM")
     args = parser.parse_args()
 
@@ -248,7 +267,9 @@ def main() -> int:
         if args.dump_map:
             print_ascii_map(robot)
         elif args.explore:
-            stream_command(robot, "START_EXPLORE", exp_ends, timeout=300.0)
+            stream_command(robot, "START_EXPLORE", exp_ends, timeout=600.0)
+        elif args.autocal:
+            stream_command(robot, "AUTOCAL_TURN", ("AUTOCAL_DONE,", "AUTOCAL_ERR,", "ERR,"), timeout=90.0)
         elif args.goto is not None:
             gx, gy = args.goto
             stream_command(robot, f"GOTO,{gx},{gy}", nav_ends, timeout=180.0)

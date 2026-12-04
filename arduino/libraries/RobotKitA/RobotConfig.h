@@ -146,9 +146,9 @@ inline void resetCalibDefaults(CalibConfig &cfg) {
   cfg.ffSlopeR         = 1.95f;
 
   cfg.kSync            = 0.65f;
-  cfg.cruiseSpeedCmS   = 15.0f;
+  cfg.cruiseSpeedCmS   = 13.0f;
   cfg.revSpeedCmS      = 12.0f;
-  cfg.turnSpeedCmS     = 12.0f;
+  cfg.turnSpeedCmS     = 9.0f;
 
   cfg.obsBothCm        = 28.0f;
   cfg.obsSingleCm      = 18.0f;

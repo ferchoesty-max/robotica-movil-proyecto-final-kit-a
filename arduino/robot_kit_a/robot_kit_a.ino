@@ -44,6 +44,7 @@ GoalStorage goalStore;
 uint8_t curX = START_X;
 uint8_t curY = START_Y;
 uint8_t curDir = START_DIR;
+uint16_t arenaMaxCm = 200;
 
 bool streamUsb = false;
 bool streamBt = false;
@@ -359,10 +360,132 @@ void printStatus(Stream &out) {
   out.print(F(",d8=")); out.println(digitalRead(RobotPins::MODE_PIN));
 }
 
+static inline float absF(float v) {
+  return (v >= 0.0f) ? v : -v;
+}
+
+__attribute__((noinline)) bool alignToWall(bool emitLog) {
+  float dL = 0.0f, dR = 0.0f;
+  RobotHardware::readBothUltrasonics(dL, dR, 3);
+  bool aligned = false;
+
+  if (dL >= 5.0f && dL <= 35.0f && dR >= 5.0f && dR <= 35.0f && absF(dL - dR) <= 12.0f) {
+    float prevAbsErr = absF(dL - dR);
+    for (uint8_t iter = 0; iter < 7; ++iter) {
+      if (checkAbortRequested()) {
+        RobotHardware::stopMotors();
+        return false;
+      }
+      float err = dL - dR;
+      float ae = absF(err);
+      if (ae <= 1.0f) {
+        aligned = true;
+        break;
+      }
+      if (iter > 0 && ae > prevAbsErr + 1.5f) {
+        break;
+      }
+      int16_t dirL = (err > 0.0f) ? 1 : -1;
+      int16_t dirR = -dirL;
+      int16_t pwm = (iter >= 2 && ae >= prevAbsErr - 0.3f) ? 130 : 105;
+      uint16_t ms = (ae > 4.0f) ? 65 : 42;
+
+      RobotHardware::setMotorRaw(0, dirL * pwm);
+      RobotHardware::setMotorRaw(1, dirR * pwm);
+      delay(ms);
+      RobotHardware::brakeMotors(35);
+      delay(55);
+
+      prevAbsErr = ae;
+      RobotHardware::readBothUltrasonics(dL, dR, 3);
+      if (dL < 5.0f || dL > 38.0f || dR < 5.0f || dR > 38.0f) {
+        break;
+      }
+      if (absF(dL - dR) <= 1.0f) {
+        aligned = true;
+        break;
+      }
+    }
+  }
+
+  if (emitLog) {
+    dualOut.print(F("ALIGN_DONE,"));
+    dualOut.print(aligned ? 1 : 0); dualOut.print(',');
+    dualOut.print(dL, 1); dualOut.print(',');
+    dualOut.println(dR, 1);
+  }
+  return aligned;
+}
+
+__attribute__((noinline)) bool calibrateTurnDirection(bool isRight) {
+  uint16_t &ticksRef = isRight ? cfg.ticksTurnRight90 : cfg.ticksTurnLeft90;
+  for (uint8_t round = 1; round <= 5; ++round) {
+    if (checkAbortRequested()) return false;
+    alignToWall(false);
+    float dL = 0.0f, dR = 0.0f;
+    RobotHardware::readBothUltrasonics(dL, dR, 3);
+    if (dL >= 38.0f || dR >= 38.0f) {
+      dualOut.println(F("AUTOCAL_ERR,NO_WALL"));
+      return false;
+    }
+
+    for (uint8_t t = 0; t < 4; ++t) {
+      if (checkAbortRequested()) {
+        RobotHardware::stopMotors();
+        return false;
+      }
+      MoveResult tr = isRight ? MotionPrimitives::turnRight90(cfg) : MotionPrimitives::turnLeft90(cfg);
+      if (tr == MOVE_STALLED) {
+        dualOut.println(F("AUTOCAL_ERR,STALLED"));
+        return false;
+      }
+      delay(90);
+    }
+
+    RobotHardware::readBothUltrasonics(dL, dR, 5);
+    if (dL >= 45.0f && dR >= 45.0f) {
+      dualOut.println(F("AUTOCAL_ERR,WALL_LOST"));
+      return false;
+    }
+    float cL = (dL > 45.0f) ? 45.0f : dL;
+    float cR = (dR > 45.0f) ? 45.0f : dR;
+    float err = cL - cR;
+    float ae = absF(err);
+
+    dualOut.print(F("AUTOCAL_STEP,"));
+    dualOut.print(isRight ? 'R' : 'L'); dualOut.print(',');
+    dualOut.print(round); dualOut.print(',');
+    dualOut.print(ticksRef); dualOut.print(',');
+    dualOut.print(dL, 1); dualOut.print(',');
+    dualOut.println(dR, 1);
+
+    if (ae <= 1.2f) return true;
+
+    int8_t step = (ae > 5.0f) ? 2 : 1;
+    int8_t sign = isRight ? ((err > 0.0f) ? 1 : -1) : ((err < 0.0f) ? 1 : -1);
+    int16_t nextTicks = static_cast<int16_t>(ticksRef) + (sign * step);
+    if (nextTicks < 10) nextTicks = 10;
+    else if (nextTicks > 60) nextTicks = 60;
+    ticksRef = static_cast<uint16_t>(nextTicks);
+  }
+  return true;
+}
+
+__attribute__((noinline)) void runAutoCalTurns() {
+  dualOut.println(F("AUTOCAL_START"));
+  if (calibrateTurnDirection(true)) {
+    calibrateTurnDirection(false);
+  }
+  saveCalibConfig(cfg);
+  dualOut.print(F("AUTOCAL_DONE,"));
+  dualOut.print(cfg.ticksTurnLeft90); dualOut.print(',');
+  dualOut.println(cfg.ticksTurnRight90);
+}
+
 bool senseNeighborDir(uint8_t targetDir, uint16_t &movesExecuted) {
   int16_t nx = static_cast<int16_t>(curX) + PathPlanner::DX[targetDir];
   int16_t ny = static_cast<int16_t>(curY) + PathPlanner::DY[targetDir];
-  if (!occMap.withinArenaSpan(nx, ny, cfg.cellSizeCm)) {
+  if (!occMap.withinArenaSpan(nx, ny, cfg.cellSizeCm, arenaMaxCm)) {
     return true;
   }
 
@@ -385,6 +508,13 @@ bool senseNeighborDir(uint8_t targetDir, uint16_t &movesExecuted) {
   dualOut.print(F("SENSE,")); dualOut.print(nx); dualOut.print(',');
   dualOut.print(ny); dualOut.print(','); dualOut.print(dL, 1); dualOut.print(',');
   dualOut.print(dR, 1); dualOut.print(','); dualOut.println(blocked ? F("OCC") : F("FREE"));
+
+  if (blocked && dL >= 5.0f && dL <= cfg.obsBothCm && dR >= 5.0f && dR <= cfg.obsBothCm) {
+    float diff = absF(dL - dR);
+    if (diff > 1.2f && diff <= 10.0f) {
+      alignToWall(false);
+    }
+  }
   return true;
 }
 
@@ -407,7 +537,7 @@ __attribute__((noinline)) static bool recoverForwardStall(int16_t nx, int16_t ny
 MoveResult tryAdvanceForward(uint16_t &movesExecuted) {
   int16_t nx = static_cast<int16_t>(curX) + PathPlanner::DX[curDir];
   int16_t ny = static_cast<int16_t>(curY) + PathPlanner::DY[curDir];
-  if (!occMap.withinArenaSpan(nx, ny, cfg.cellSizeCm)) return MOVE_BLOCKED;
+  if (!occMap.withinArenaSpan(nx, ny, cfg.cellSizeCm, arenaMaxCm)) return MOVE_BLOCKED;
 
   MoveResult mr = MotionPrimitives::moveForwardCell(cfg, true);
   if (mr == MOVE_OK) {
@@ -455,7 +585,7 @@ __attribute__((noinline)) void runAutonomousExploration() {
 
     int16_t fx = static_cast<int16_t>(curX) + PathPlanner::DX[curDir];
     int16_t fy = static_cast<int16_t>(curY) + PathPlanner::DY[curDir];
-    if (occMap.withinArenaSpan(fx, fy, cfg.cellSizeCm) &&
+    if (occMap.withinArenaSpan(fx, fy, cfg.cellSizeCm, arenaMaxCm) &&
         occMap.getCell(static_cast<uint8_t>(fx), static_cast<uint8_t>(fy)) == CELL_UNKNOWN) {
       if (!senseNeighborDir(curDir, movesExecuted)) {
         if (movesExecuted == 0 || ++consecStalls >= 2) {
@@ -469,7 +599,7 @@ __attribute__((noinline)) void runAutonomousExploration() {
       consecStalls = 0;
     }
 
-    if (occMap.withinArenaSpan(fx, fy, cfg.cellSizeCm) &&
+    if (occMap.withinArenaSpan(fx, fy, cfg.cellSizeCm, arenaMaxCm) &&
         occMap.getCell(static_cast<uint8_t>(fx), static_cast<uint8_t>(fy)) == CELL_FREE) {
       MoveResult mr = tryAdvanceForward(movesExecuted);
       if (mr == MOVE_STALLED) {
@@ -498,7 +628,7 @@ __attribute__((noinline)) void runAutonomousExploration() {
       uint8_t d = order[i];
       int16_t nx = static_cast<int16_t>(curX) + PathPlanner::DX[d];
       int16_t ny = static_cast<int16_t>(curY) + PathPlanner::DY[d];
-      if (occMap.withinArenaSpan(nx, ny, cfg.cellSizeCm) &&
+      if (occMap.withinArenaSpan(nx, ny, cfg.cellSizeCm, arenaMaxCm) &&
           occMap.getCell(static_cast<uint8_t>(nx), static_cast<uint8_t>(ny)) == CELL_UNKNOWN) {
         if (!senseNeighborDir(d, movesExecuted)) {
           if (movesExecuted == 0 || ++consecStalls >= 2) {
@@ -523,7 +653,7 @@ __attribute__((noinline)) void runAutonomousExploration() {
       uint8_t d = order[i];
       int16_t nx = static_cast<int16_t>(curX) + PathPlanner::DX[d];
       int16_t ny = static_cast<int16_t>(curY) + PathPlanner::DY[d];
-      if (occMap.withinArenaSpan(nx, ny, cfg.cellSizeCm) &&
+      if (occMap.withinArenaSpan(nx, ny, cfg.cellSizeCm, arenaMaxCm) &&
           occMap.getCell(static_cast<uint8_t>(nx), static_cast<uint8_t>(ny)) == CELL_FREE) {
         if (MotionPrimitives::turnToDir(curDir, d, cfg) == MOVE_STALLED) {
           if (movesExecuted == 0 || ++consecStalls >= 2) {
@@ -557,7 +687,7 @@ __attribute__((noinline)) void runAutonomousExploration() {
     uint8_t dirs[128];
     uint8_t pathLen = 0;
     bool hasFrontier = PathPlanner::findNearestFrontier(
-      occMap, occMap.cellMm, curX, curY, curDir, tx, ty, dirs, sizeof(dirs), pathLen);
+      occMap, occMap.cellMm, curX, curY, curDir, tx, ty, dirs, sizeof(dirs), pathLen, arenaMaxCm);
 
     if (!hasFrontier || pathLen == 0) {
       break;
@@ -743,7 +873,7 @@ __attribute__((noinline)) void handleGotoGrid(Stream &out, int16_t gx, int16_t g
 }
 
 __attribute__((noinline)) void printHelp(Stream &out) {
-  out.println(F("CMDS: PING,STATUS,STOP,SENS,STREAM_SENS,MOT,PID_TEST,PRIM,GET_CFG,SET_CFG,SAVE_CFG,RESET_CFG,TEST_EEPROM,RESET_TICKS"));
+  out.println(F("CMDS: PING,STATUS,STOP,SENS,STREAM_SENS,MOT,PID_TEST,PRIM,ALIGN_WALL,AUTOCAL_TURN,GET_CFG,SET_CFG,SAVE_CFG,RESET_CFG,TEST_EEPROM,RESET_TICKS"));
   out.println(F("MAP/NAV: START_EXPLORE,DUMP_MAP,CLEAR_MAP,GET_POSE,SET_POSE,RESET_POSE,SET_GOAL,PLAN,RUN_NAV,GOTO,GOTO_REL,GOTO_CM,HOME"));
 }
 
@@ -962,6 +1092,22 @@ void handleCommand(Stream &out, char *line) {
     handleGotoGrid(out, gx, gy);
   } else if (strcmp_P(tok0, PSTR("HOME")) == 0) {
     handleGotoGrid(out, occMap.startX, occMap.startY);
+  } else if (strcmp_P(tok0, PSTR("ALIGN_WALL")) == 0) {
+    alignToWall(true);
+  } else if (strcmp_P(tok0, PSTR("AUTOCAL_TURN")) == 0) {
+    runAutoCalTurns();
+  } else if (strcmp_P(tok0, PSTR("SET_ARENA")) == 0) {
+    char *tcm = strtok(nullptr, ", \t");
+    if (!tcm) {
+      out.println(F("ERR,ARGS"));
+      return;
+    }
+    int16_t cm = atoi(tcm);
+    if (cm < 90) cm = 90;
+    if (cm > 300) cm = 300;
+    arenaMaxCm = static_cast<uint16_t>(cm);
+    out.print(F("ARENA_OK,"));
+    out.println(arenaMaxCm);
   } else {
     out.print(F("ERR,UNKNOWN,"));
     out.println(tok0);

@@ -175,8 +175,8 @@ Con el firmware unificado `arduino/robot_kit_a/robot_kit_a.ino` cargado, el robo
      ```bash
      python3 pc_tools/bt_rfcomm_nav.py --mac <AA:BB:CC:DD:EE:FF> --goto 12 10
      ```
-4. **Comandos principales de navegación por RFCOMM:**
-   - `GOTO,x,y` (o simplemente `x,y`), `GOTO_CM,x_cm,y_cm`, `GOTO_REL,dx,dy`, `HOME`, `START_EXPLORE`, `DUMP_MAP`, `GET_POSE`, `STATUS`, `STOP`.
+4. **Comandos principales de navegación y autocalibración por RFCOMM:**
+   - `GOTO,x,y` (o simplemente `x,y`), `GOTO_CM,x_cm,y_cm`, `GOTO_REL,dx,dy`, `HOME`, `START_EXPLORE`, `DUMP_MAP`, `CLEAR_MAP`, `ALIGN_WALL`, `AUTOCAL_TURN`, `GET_POSE`, `STATUS`, `STOP`.
 
 ---
 

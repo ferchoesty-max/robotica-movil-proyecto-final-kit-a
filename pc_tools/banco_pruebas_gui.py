@@ -245,7 +245,12 @@ class BancoPruebasApp(tk.Tk):
         ttk.Button(grid_btn, text="Girar Der 90 (R)",    width=22, command=lambda: self._run_prim("R")).grid(row=1, column=2, padx=4, pady=4)
         ttk.Button(grid_btn, text="Retroceder 1 Celda (B)", width=22, command=lambda: self._run_prim("B")).grid(row=2, column=1, padx=4, pady=4)
 
-        ttk.Button(right, text="Prueba Cuadrado (4x Avanzar + Giro Der 90)", command=self._run_square_test).pack(pady=8)
+        ttk.Button(right, text="Prueba Cuadrado (4x Avanzar + Giro Der 90)", command=self._run_square_test).pack(pady=(6, 3))
+
+        auto_f = ttk.Frame(right)
+        auto_f.pack(fill=tk.X, pady=(0, 6))
+        ttk.Button(auto_f, text="Alinear con Pared (ALIGN_WALL)", command=self._run_align_wall).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 4))
+        ttk.Button(auto_f, text="Auto-Calibrar Giros 90 (AUTOCAL_TURN)", command=self._run_autocal_turn).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(4, 0))
 
         self.prim_log = tk.Text(right, height=16, font=("Consolas", 9))
         self.prim_log.pack(fill=tk.BOTH, expand=True, pady=4)
@@ -592,6 +597,55 @@ class BancoPruebasApp(tk.Tk):
                 self.after(0, lambda: self._log_prim("=== Prueba Cuadrado Terminada ==="))
             finally:
                 self.busy = False
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _run_align_wall(self):
+        if not self._ensure_connected():
+            return
+
+        def worker():
+            self.busy = True
+            try:
+                self.after(0, lambda: self._log_prim(">> ALIGN_WALL"))
+                resp = self.robot.send_and_wait_prefix("ALIGN_WALL", "ALIGN_DONE,", timeout=8.0)
+                self.after(0, lambda r=resp: self._log_prim(f"<< {r or 'TIMEOUT'}"))
+            except Exception as e:
+                self.after(0, lambda err=str(e): self._log_prim(f"[ERROR] {err}"))
+            finally:
+                self.busy = False
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _run_autocal_turn(self):
+        if not self._ensure_connected():
+            return
+        if not messagebox.askyesno(
+            "Auto-Calibrar Giros 90",
+            "Coloca el robot en el suelo mirando de frente a una pared plana (a 15-20 cm).\n"
+            "El robot se alineara, hara giros de 360 grados (R y L) y guardara los ticks en EEPROM.\n\n"
+            "Continuar?",
+        ):
+            return
+
+        def worker():
+            self.busy = True
+            got_done = False
+            try:
+                self.after(0, lambda: self._log_prim("=== Iniciando AUTOCAL_TURN ==="))
+                lines = self.robot.collect_until_prefix(
+                    "AUTOCAL_TURN", ("AUTOCAL_DONE,", "AUTOCAL_ERR,", "ERR,"), timeout=90.0
+                )
+                for ln in lines:
+                    self.after(0, lambda line=ln: self._log_prim(f"<< {line}"))
+                    if ln.startswith("AUTOCAL_DONE,"):
+                        got_done = True
+            except Exception as e:
+                self.after(0, lambda err=str(e): self._log_prim(f"[ERROR] {err}"))
+            finally:
+                self.busy = False
+                if got_done and self.robot:
+                    self.after(50, self._load_config_from_robot)
 
         threading.Thread(target=worker, daemon=True).start()
 

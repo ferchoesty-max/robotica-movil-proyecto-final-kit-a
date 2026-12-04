@@ -37,7 +37,8 @@ __attribute__((noinline)) inline PlanResult bfsCore(
     uint8_t sx, uint8_t sy, uint8_t startDir,
     bool frontierMode, uint8_t gx, uint8_t gy,
     uint8_t &foundX, uint8_t &foundY,
-    uint8_t *outDirs, uint8_t maxSteps, uint8_t &outLen) {
+    uint8_t *outDirs, uint8_t maxSteps, uint8_t &outLen,
+    uint16_t arenaMaxCm = 200) {
   outLen = 0;
   if (!map.inBounds(sx, sy)) return PLAN_OUT_OF_BOUNDS;
 
@@ -93,7 +94,7 @@ __attribute__((noinline)) inline PlanResult bfsCore(
         for (uint8_t d = 0; d < 4; ++d) {
           int16_t nx = static_cast<int16_t>(cx) + DX[d];
           int16_t ny = static_cast<int16_t>(cy) + DY[d];
-          if (map.withinArenaSpan(nx, ny, cellSizeCm) &&
+          if (map.withinArenaSpan(nx, ny, cellSizeCm, arenaMaxCm) &&
               map.getCell(static_cast<uint8_t>(nx), static_cast<uint8_t>(ny)) == CELL_UNKNOWN) {
             isFrontier = true;
             break;
@@ -173,8 +174,9 @@ inline PlanResult planPath(const OccupancyMap &map,
 inline bool findNearestFrontier(const OccupancyMap &map, uint16_t cellSizeMm,
                                 uint8_t sx, uint8_t sy, uint8_t startDir,
                                 uint8_t &targetX, uint8_t &targetY,
-                                uint8_t *outDirs, uint8_t maxSteps, uint8_t &outLen) {
-  return bfsCore(map, cellSizeMm, sx, sy, startDir, true, 0, 0, targetX, targetY, outDirs, maxSteps, outLen) == PLAN_OK;
+                                uint8_t *outDirs, uint8_t maxSteps, uint8_t &outLen,
+                                uint16_t arenaMaxCm = 200) {
+  return bfsCore(map, cellSizeMm, sx, sy, startDir, true, 0, 0, targetX, targetY, outDirs, maxSteps, outLen, arenaMaxCm) == PLAN_OK;
 }
 
 } // namespace PathPlanner

@@ -74,6 +74,13 @@ class VisorMapaApp(tk.Tk):
         ttk.Button(side, text="Limpiar Mapa (CLEAR_MAP)", command=self._clear_map).pack(fill=tk.X, pady=3)
         ttk.Button(side, text="Explorar Entorno (Autonomo)", command=self._start_explore).pack(fill=tk.X, pady=3)
 
+        arena_f = ttk.Frame(side)
+        arena_f.pack(fill=tk.X, pady=(4, 2))
+        ttk.Label(arena_f, text="Arena (cm):").pack(side=tk.LEFT)
+        self.arena_cm_var = tk.IntVar(value=200)
+        ttk.Entry(arena_f, textvariable=self.arena_cm_var, width=6).pack(side=tk.LEFT, padx=4)
+        ttk.Button(arena_f, text="Aplicar", command=self._apply_arena_cm).pack(side=tk.LEFT, fill=tk.X, expand=True)
+
         goal_f = ttk.LabelFrame(side, text="Destino (clic en celda o manual)", padding=8)
         goal_f.pack(fill=tk.X, pady=8)
         self.gx_var = tk.IntVar(value=10)
@@ -119,6 +126,25 @@ class VisorMapaApp(tk.Tk):
     def _log(self, msg: str):
         self.log_box.insert(tk.END, msg + "\n")
         self.log_box.see(tk.END)
+        try:
+            os.makedirs(DATA_DIR, exist_ok=True)
+            ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+            log_path = os.path.join(DATA_DIR, "ultima_sesion_log.txt")
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(f"[{ts}] {msg}\n")
+        except Exception:
+            pass
+
+    def _apply_arena_cm(self):
+        if not self._ensure_ready():
+            return
+        cm = max(90, min(300, int(self.arena_cm_var.get())))
+        self.arena_cm_var.set(cm)
+        resp = self._call_with_bt_retry(
+            lambda: self.robot.send_and_wait_prefix(f"SET_ARENA,{cm}", "ARENA_OK,", timeout=3.0)
+        )
+        if resp:
+            self._log(f"<< {resp}")
 
     def _refresh_ports(self):
         cands = list_all_transports()
@@ -230,7 +256,11 @@ class VisorMapaApp(tk.Tk):
         res = self._call_with_bt_retry(lambda: (self.robot.dump_map(), self.robot.get_pose()))
         if res is None:
             return
-        self.map_data, pose = res
+        new_map, pose = res
+        if not new_map.get("received_meta"):
+            self._log("[AVISO] DUMP_MAP no respondio (robot ocupado o enlace saturado); se conserva el mapa en pantalla.")
+            return
+        self.map_data = new_map
         if pose is not None:
             self.robot_pose = pose
         else:
@@ -403,6 +433,7 @@ class VisorMapaApp(tk.Tk):
             self.busy = True
             self.after(0, lambda: self._log(f">> {cmd}"))
             conn_lost = False
+            finished_ok = False
             try:
                 try:
                     self.robot.send_line(cmd)
@@ -418,12 +449,23 @@ class VisorMapaApp(tk.Tk):
                 import time
 
                 t0 = time.time()
-                while time.time() - t0 < 240.0 and self.robot:
+                last_rx = t0
+                while self.robot and (time.time() - t0 < 900.0):
+                    if time.time() - last_rx >= 45.0:
+                        self.after(
+                            0,
+                            lambda: self._log(
+                                "[AVISO] Sin respuesta del robot durante 45 s; se conserva el mapa actual en pantalla."
+                            ),
+                        )
+                        break
                     ln = self.robot.read_line(timeout=0.3)
                     if not ln:
                         continue
+                    last_rx = time.time()
                     self.after(0, lambda line=ln: self._handle_stream_line(line))
                     if any(ln.startswith(p) for p in end_prefixes):
+                        finished_ok = (not reload_map_after) or ln.startswith("EXPLORE_DONE,")
                         break
             except (ConnectionError, OSError) as e:
                 conn_lost = True
@@ -432,7 +474,7 @@ class VisorMapaApp(tk.Tk):
                 self.after(0, lambda err=str(e): self._log(f"[ERROR] {err}"))
             finally:
                 self.busy = False
-                if reload_map_after and not conn_lost and self.robot:
+                if reload_map_after and finished_ok and not conn_lost and self.robot:
                     self.after(100, self._read_map)
 
         threading.Thread(target=worker, daemon=True).start()

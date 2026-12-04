@@ -98,10 +98,10 @@ struct OccupancyMap {
     return (s == CELL_FREE || s == CELL_VISITED);
   }
 
-  // Enforza limite maximo del entorno 3x3 m^2 (300 cm / cellSizeCm)
-  bool withinArenaSpan(int16_t nx, int16_t ny, float cellSizeCm) const {
+  // Enforza limite maximo del entorno (por defecto 2x2 m^2 = 200 cm / cellSizeCm)
+  bool withinArenaSpan(int16_t nx, int16_t ny, float cellSizeCm, uint16_t arenaMaxCm = 200) const {
     if (!inBounds(nx, ny)) return false;
-    uint8_t maxSpan = static_cast<uint8_t>(300.0f / cellSizeCm);
+    uint8_t maxSpan = static_cast<uint8_t>(static_cast<float>(arenaMaxCm) / cellSizeCm);
     if (maxSpan < 3) maxSpan = 3;
     if (maxSpan > GRID_W) maxSpan = GRID_W;
     uint8_t nMinX = (nx < minX) ? static_cast<uint8_t>(nx) : minX;
