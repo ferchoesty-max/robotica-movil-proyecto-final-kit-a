@@ -4,5 +4,5 @@
 // Se puede cambiar en caliente con SET_ARENA,<cm> (se pierde al reiniciar).
 #ifndef ARENA_CONFIG_H
 #define ARENA_CONFIG_H
-#define ARENA_DEFAULT_CM 200
+#define ARENA_DEFAULT_CM 300
 #endif
