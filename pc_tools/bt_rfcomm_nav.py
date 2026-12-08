@@ -64,6 +64,7 @@ def init_console_colors(no_color: bool = False) -> bool:
 
 
 def c(text: str, *styles: str) -> str:
+    """Envuelve texto con codigos ANSI cuando la consola soporta color."""
     if not _ANSI_ENABLED or not styles:
         return text
     prefix = "".join(_CODES.get(s, "") for s in styles)
@@ -71,6 +72,7 @@ def c(text: str, *styles: str) -> str:
 
 
 def format_rx_line(line: str) -> str:
+    """Colorea una linea recibida del robot segun severidad o tipo de evento."""
     up = line.upper()
     if any(k in up for k in ("ERR,", "ABORT", "STALL", "UNREACHABLE")):
         return c(f"<< {line}", "red", "bold")
@@ -84,6 +86,7 @@ def format_rx_line(line: str) -> str:
 
 
 def print_banner(target: Optional[str] = None, sketch: Optional[str] = None, status: Optional[str] = None) -> None:
+    """Imprime cabecera de sesion Bluetooth RFCOMM con enlace, firmware y estado."""
     line = "=" * 62
     print(c(line, "blue", "bold"))
     print(c("  Kit A LaVIRIA · UGTO — Consola Bluetooth HC-05 RFCOMM", "white", "bold"))
@@ -97,6 +100,7 @@ def print_banner(target: Optional[str] = None, sketch: Optional[str] = None, sta
 
 
 def print_command_help() -> None:
+    """Muestra la tabla resumida de comandos interactivos para el usuario."""
     print(c("\nComandos disponibles:", "white", "bold"))
     rows = [
         ("Navegacion A*", "x,y  |  goto X Y  |  goto_cm X Y  |  goto_rel dX dY  |  home"),
@@ -110,6 +114,7 @@ def print_command_help() -> None:
 
 
 def print_scan() -> None:
+    """Escanea y lista dispositivos BT RFCOMM emparejados, SPP y puertos USB."""
     print(c("=== Dispositivos Bluetooth Emparejados (RFCOMM) ===", "cyan", "bold"))
     bt_devs = list_bluetooth_rfcomm_devices()
     if bt_devs:
@@ -136,6 +141,7 @@ def print_scan() -> None:
 
 
 def resolve_target(args: argparse.Namespace) -> Optional[str]:
+    """Resuelve el destino Bluetooth (--mac, --port o seleccion interactiva)."""
     if args.mac:
         parsed = parse_rfcomm_target(args.mac)
         if not parsed:
@@ -160,6 +166,7 @@ def resolve_target(args: argparse.Namespace) -> Optional[str]:
             return f"rfcomm://{parsed[0]}:{args.channel}"
         return manual
 
+    # Prioriza modulos HC-05/HC-06 cuando se ejecutan comandos directos por CLI
     hc_matches = [t for t in options if any(k in t[1].upper() for k in ("HC-05", "HC05", "HC-06", "HC06", "ROBOT"))]
     if len(hc_matches) == 1 and (
         args.goto is not None or args.goto_cm is not None or args.explore or args.dump_map or args.autocal or args.arena is not None or args.cell_cm is not None
@@ -183,12 +190,14 @@ def resolve_target(args: argparse.Namespace) -> Optional[str]:
 
 
 def stream_command(robot: RobotSerial, cmd: str, end_prefixes: Tuple[str, ...], timeout: float = 600.0) -> None:
+    """Envia un comando largo y muestra eventos en vivo hasta recibir prefijo terminal o Ctrl+C."""
     print(c(f">> {cmd}", "cyan", "bold"))
     robot.send_line(cmd)
     t0 = time.time()
     last_rx = t0
     try:
         while time.time() - t0 < timeout:
+            # Corta si pasan 45 s sin ningun paquete para evitar bloqueos silenciosos
             if time.time() - last_rx >= 45.0:
                 print(c("[AVISO] Sin respuesta del robot durante 45 s.", "yellow"))
                 break
@@ -210,6 +219,7 @@ def stream_command(robot: RobotSerial, cmd: str, end_prefixes: Tuple[str, ...], 
 
 
 def _style_grid_char(ch: str) -> str:
+    """Asigna color ANSI a cada simbolo de celda del mapa ASCII."""
     if ch == "V":
         return c(" V", "green", "bold")
     if ch == "#":
@@ -224,6 +234,7 @@ def _style_grid_char(ch: str) -> str:
 
 
 def format_ascii_map_lines(data: dict) -> List[str]:
+    """Renderiza el mapa 21x21 recortado al bounding box activo con eje Y hacia arriba."""
     lines = [
         c(
             f"Mapa valido={'SI' if data['valid'] else 'NO'} | "
@@ -267,12 +278,14 @@ def format_ascii_map_lines(data: dict) -> List[str]:
 
 
 def print_ascii_map(robot: RobotSerial) -> None:
+    """Descarga el mapa almacenado en EEPROM (DUMP_MAP) y lo imprime en consola."""
     data = robot.dump_map()
     for ln in format_ascii_map_lines(data):
         print(ln)
 
 
 def interactive_loop(robot: RobotSerial) -> None:
+    """Bucle REPL interactivo para explorar, configurar arena/celda y enviar metas A*."""
     print_command_help()
 
     nav_ends = ("NAV_ARRIVED,", "NAV_ABORT,", "NAV_PAUSED_D8", "PATH_UNREACHABLE,", "ERR,")
@@ -348,6 +361,7 @@ def interactive_loop(robot: RobotSerial) -> None:
             stream_command(robot, "AUTOCAL_TURN", ("AUTOCAL_DONE,", "AUTOCAL_ERR,", "ERR,"), timeout=90.0)
             continue
 
+        # Atajo numerico directo "X,Y" o "X Y" -> GOTO,X,Y
         parts = raw.replace(",", " ").split()
         if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
             stream_command(robot, f"GOTO,{parts[0]},{parts[1]}", nav_ends, timeout=180.0)
@@ -392,6 +406,7 @@ def interactive_loop(robot: RobotSerial) -> None:
             stream_command(robot, f"GOTO_REL,{parts[1]},{parts[2]}", nav_ends, timeout=180.0)
             continue
 
+        # Comando no reconocido como alias local: se reenvia crudo al firmware
         robot.send_line(raw)
         while True:
             ln = robot.read_line(timeout=0.6)
@@ -401,6 +416,7 @@ def interactive_loop(robot: RobotSerial) -> None:
 
 
 def main() -> int:
+    """Punto de entrada CLI: parsea argumentos, conecta RFCOMM y despacha la accion."""
     parser = argparse.ArgumentParser(description="Control y navegacion RFCOMM (HC-05) para Robot Kit A LaVIRIA")
     parser.add_argument("--scan", action="store_true", help="Escanea dispositivos BT RFCOMM y puertos disponibles")
     parser.add_argument("--mac", type=str, help="Direccion MAC del HC-05 (ej. 98:D3:31:F5:12:34)")

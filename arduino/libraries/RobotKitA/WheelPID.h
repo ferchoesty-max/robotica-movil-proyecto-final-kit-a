@@ -14,12 +14,14 @@ public:
     reset();
   }
 
+  // Reinicia integrador y memoria derivativa antes de una nueva corrida
   void reset() {
     _integral = 0.0f;
     _prevMeas = 0.0f;
     _hasPrev  = false;
   }
 
+  // Carga ganancias PID y coeficientes feedforward desde CalibConfig segun rueda
   void loadGains(const CalibConfig &cfg, bool isRight) {
     if (isRight) {
       _kp      = cfg.kpR;
@@ -36,6 +38,7 @@ public:
     }
   }
 
+  // Calcula PWM [0..255] a 40 Hz: u = sat(f_min + m_ff*v_ref + Kp*e + Ki*I - Kd*dv/dt)
   uint8_t compute(float setpointCmS, float measuredCmS, float dtSec) {
     if (setpointCmS <= 0.05f) {
       reset();
@@ -45,10 +48,11 @@ public:
 
     float err = setpointCmS - measuredCmS;
 
-    // Feedforward lineal: supera zona muerta de motorreductores TT
+    // Feedforward lineal: compensa zona muerta de motorreductores amarillos TT
     float ff = _ffMin + _ffSlope * setpointCmS;
     float pTerm = _kp * err;
 
+    // Derivada sobre la medicion para evitar picos al cambiar la consigna
     float dTerm = 0.0f;
     if (_hasPrev) {
       dTerm = -_kd * ((measuredCmS - _prevMeas) / dtSec);
@@ -56,14 +60,14 @@ public:
     _prevMeas = measuredCmS;
     _hasPrev  = true;
 
-    // Candidato de integral con anti-windup condicional
+    // Candidato de integral con cota fisica y anti-windup condicional
     float candIntegral = _integral + err * dtSec;
     if (candIntegral > 40.0f)  candIntegral = 40.0f;
     if (candIntegral < -40.0f) candIntegral = -40.0f;
 
     float outUnsat = ff + pTerm + (_ki * candIntegral) + dTerm;
 
-    // Solo integrar si no estamos saturados empujando mas en el mismo sentido
+    // Solo integra si el actuador no esta saturado en la misma direccion del error
     if ((outUnsat < 255.0f && outUnsat > 0.0f) ||
         (outUnsat >= 255.0f && err < 0.0f) ||
         (outUnsat <= 0.0f && err > 0.0f)) {
@@ -73,7 +77,7 @@ public:
     float out = ff + pTerm + (_ki * _integral) + dTerm;
     if (out < 0.0f)   out = 0.0f;
     if (out > 255.0f) out = 255.0f;
-    return static_cast<uint8_t>(out + 0.5f);
+    return static_cast<uint8_t>(out + 0.5f); // Redondeo al entero PWM mas cercano
   }
 
 private:

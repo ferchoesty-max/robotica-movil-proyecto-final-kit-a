@@ -6,21 +6,26 @@
 #include "RobotHardware.h"
 #include "WheelPID.h"
 
+// Resultado de una primitiva de movimiento en rejilla
 enum MoveResult : uint8_t {
   MOVE_OK      = 0,
   MOVE_BLOCKED = 1,
   MOVE_STALLED = 2
 };
 
+// ============================================================================
+// Primitivas de movimiento por ticks (avance, retroceso y giros de 90 grados)
+// ============================================================================
 namespace MotionPrimitives {
 
 static WheelPID pidLeft;
 static WheelPID pidRight;
 
-constexpr uint16_t LOOP_PERIOD_MS   = 25;   // 40 Hz
-constexpr uint16_t STALL_TIMEOUT_MS = 1100;
-constexpr uint8_t  BREAKAWAY_PWM    = 90;   // Supera friccion estatica hasta el primer tick
+constexpr uint16_t LOOP_PERIOD_MS   = 25;   // Lazo de control a 40 Hz
+constexpr uint16_t STALL_TIMEOUT_MS = 1100; // Tiempo sin ticks antes de declarar atasco
+constexpr uint8_t  BREAKAWAY_PWM    = 90;   // Piso inicial para romper friccion estatica
 
+// Perfil trapezoidal de velocidad en funcion de los ticks recorridos y restantes
 inline float computeTrapezoidSpeed(uint32_t ticksDone, uint32_t ticksTarget, float maxSpeed) {
   if (ticksTarget == 0) return 0.0f;
   float minSpeed = maxSpeed * 0.55f;
@@ -79,6 +84,7 @@ inline MoveResult runTicksMove(int8_t dirL, int8_t dirR,
       break;
     }
 
+    // Deteccion de atasco: si ninguna rueda suma ticks en STALL_TIMEOUT_MS
     uint32_t sumTicks = tL + tR;
     if (sumTicks > prevSumTicks) {
       prevSumTicks = sumTicks;
@@ -107,12 +113,13 @@ inline MoveResult runTicksMove(int8_t dirL, int8_t dirR,
     uint32_t avgTarget = (static_cast<uint32_t>(targetTicksL) + targetTicksR) / 2;
     float baseSp = computeTrapezoidSpeed(avgDone, avgTarget, maxSpeedCmS);
 
-    // Sincronizacion simetrica sobre diferencia de ticks
+    // Sincronizacion simetrica sobre diferencia de ticks (corrige desvio en recta/giro)
     int32_t diff = static_cast<int32_t>(tL) - static_cast<int32_t>(tR);
     float corr = cfg.kSync * static_cast<float>(diff);
     if (corr > 5.0f)  corr = 5.0f;
     if (corr < -5.0f) corr = -5.0f;
 
+    // Cada rueda se detiene exactamente al alcanzar su meta individual de ticks
     float spL = (tL < targetTicksL) ? (baseSp - corr) : 0.0f;
     float spR = (tR < targetTicksR) ? (baseSp + corr) : 0.0f;
     if (tL < targetTicksL && spL < 5.0f) spL = 5.0f;
@@ -136,27 +143,32 @@ inline MoveResult runTicksMove(int8_t dirL, int8_t dirR,
   return MOVE_OK;
 }
 
+// Avanza una celda hacia adelante con proteccion de seguridad opcional
 inline MoveResult moveForwardCell(const CalibConfig &cfg, bool checkSafety = true) {
   return runTicksMove(1, 1, cfg.ticksPerCellFwd, cfg.ticksPerCellFwd,
                       cfg.cruiseSpeedCmS, cfg, checkSafety);
 }
 
+// Retrocede una celda (sin paro frontal ultrasonico)
 inline MoveResult moveBackwardCell(const CalibConfig &cfg) {
   return runTicksMove(-1, -1, cfg.ticksPerCellRev, cfg.ticksPerCellRev,
                       cfg.revSpeedCmS, cfg, false);
 }
 
+// Gira 90 grados en sitio hacia la izquierda (sentido antihorario)
 inline MoveResult turnLeft90(const CalibConfig &cfg) {
   return runTicksMove(-1, 1, cfg.ticksTurnLeft90, cfg.ticksTurnLeft90,
                       cfg.turnSpeedCmS, cfg, false);
 }
 
+// Gira 90 grados en sitio hacia la derecha (sentido horario)
 inline MoveResult turnRight90(const CalibConfig &cfg) {
   return runTicksMove(1, -1, cfg.ticksTurnRight90, cfg.ticksTurnRight90,
                       cfg.turnSpeedCmS, cfg, false);
 }
 
-// Convenciones de orientacion: 0=N(+Y), 1=E(+X), 2=S(-Y), 3=O(-X)
+// Orienta el robot desde curDir hacia targetDir usando el minimo numero de giros.
+// Convenciones de orientacion: 0=N(+Y), 1=E(+X), 2=S(-Y), 3=O(-X).
 inline MoveResult turnToDir(uint8_t &curDir, uint8_t targetDir, const CalibConfig &cfg) {
   uint8_t delta = (targetDir + 4 - curDir) & 0x03;
   MoveResult res = MOVE_OK;

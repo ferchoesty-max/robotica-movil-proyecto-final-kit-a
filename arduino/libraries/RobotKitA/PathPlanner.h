@@ -4,6 +4,7 @@
 #include <Arduino.h>
 #include "OccupancyMap.h"
 
+// Codigos de estado retornados por el planificador de rutas
 enum PlanResult : uint8_t {
   PLAN_OK                   = 0,
   PLAN_UNREACHABLE_OCCUPIED = 1,
@@ -13,6 +14,9 @@ enum PlanResult : uint8_t {
   PLAN_PATH_TOO_LONG        = 5
 };
 
+// ============================================================================
+// Planificador A* y buscador de fronteras con arreglos compactos para AVR
+// ============================================================================
 namespace PathPlanner {
 
 // Desplazamientos para dirs 0=N(+Y), 1=E(+X), 2=S(-Y), 3=O(-X)
@@ -58,10 +62,11 @@ __attribute__((noinline)) inline PlanResult astarCore(
 
   float cellSizeCm = static_cast<float>(cellSizeMm) * 0.1f;
 
+  // Arreglos locales en pila (~664 bytes): evita fragmentacion de heap en ATmega328P
   uint8_t gScore[GRID_CELLS]; // 441 bytes (0xFF = infinito)
-  uint8_t open[56];           // 441 bits -> 56 bytes
-  uint8_t closed[56];         // 441 bits -> 56 bytes
-  uint8_t parentDir[111];     // 2 bits por celda -> 111 bytes
+  uint8_t open[56];           // Bitset de frontera abierta: 441 bits -> 56 bytes
+  uint8_t closed[56];         // Bitset de nodos cerrados:   441 bits -> 56 bytes
+  uint8_t parentDir[111];     // Direccion de llegada empaquetada a 2 bits/celda -> 111 bytes
 
   memset(gScore, 0xFF, sizeof(gScore));
   memset(open, 0, sizeof(open));
@@ -81,6 +86,7 @@ __attribute__((noinline)) inline PlanResult astarCore(
     uint16_t bestF   = 0xFFFF;
     uint16_t bestH   = 0xFFFF;
 
+    // Selecciona el nodo en open con menor f = g + h (desempate por menor h)
     for (uint8_t b = 0; b < sizeof(open); ++b) {
       uint8_t mask = open[b];
       if (mask == 0) continue;
@@ -97,6 +103,7 @@ __attribute__((noinline)) inline PlanResult astarCore(
           int16_t mdy = static_cast<int16_t>(cy) - static_cast<int16_t>(gy);
           if (mdx < 0) mdx = -mdx;
           if (mdy < 0) mdy = -mdy;
+          // Heuristica Manhattan escalada por costo minimo de paso (2): nunca sobreestima
           h = static_cast<uint16_t>(2 * (mdx + mdy));
         }
 
@@ -121,6 +128,7 @@ __attribute__((noinline)) inline PlanResult astarCore(
         break;
       }
     } else if (bestIdx != startIdx) {
+      // En modo frontera, acepta celdas FREE o VISITED con algun vecino UNKNOWN en arena
       uint8_t cx, cy;
       unpackXY(bestIdx, cx, cy);
       CellState st = map.getCell(cx, cy);
@@ -146,6 +154,7 @@ __attribute__((noinline)) inline PlanResult astarCore(
     uint8_t cx, cy;
     unpackXY(bestIdx, cx, cy);
 
+    // Recupera orientacion de entrada al nodo para penalizar cambios de direccion
     uint8_t inDir = startDir;
     if (bestIdx != startIdx) {
       inDir = (parentDir[bestIdx >> 2] >> ((bestIdx & 3) * 2)) & 0x03;
@@ -160,6 +169,7 @@ __attribute__((noinline)) inline PlanResult astarCore(
       uint16_t nIdx = packXY(static_cast<uint8_t>(nx), static_cast<uint8_t>(ny));
       if (closed[nIdx >> 3] & (1 << (nIdx & 7))) continue;
 
+      // Costo de transicion: 2 por avanzar una celda + 1 si requiere girar
       uint16_t candG = static_cast<uint16_t>(gScore[bestIdx]) + 2U + ((d != inDir) ? 1U : 0U);
       if (candG >= 255U) continue;
 
@@ -176,6 +186,7 @@ __attribute__((noinline)) inline PlanResult astarCore(
   if (!found) return PLAN_UNREACHABLE_NO_PATH;
   unpackXY(goalIdx, foundX, foundY);
 
+  // Reconstruye la secuencia de direcciones desde meta hacia inicio y luego la invierte
   uint16_t curIdx = goalIdx;
   uint8_t len = 0;
   while (curIdx != startIdx) {
@@ -198,6 +209,7 @@ __attribute__((noinline)) inline PlanResult astarCore(
   return PLAN_OK;
 }
 
+// Planifica ruta optima con A* desde (sx, sy) hasta (gx, gy)
 inline PlanResult planPath(const OccupancyMap &map,
                            uint8_t sx, uint8_t sy, uint8_t startDir,
                            uint8_t gx, uint8_t gy,
@@ -206,6 +218,7 @@ inline PlanResult planPath(const OccupancyMap &map,
   return astarCore(map, map.cellMm, sx, sy, startDir, false, gx, gy, fx, fy, outDirs, maxSteps, outLen);
 }
 
+// Busca la celda frontera mas cercana con Dijkstra (h=0) dentro de la arena activa
 inline bool findNearestFrontier(const OccupancyMap &map, uint16_t cellSizeMm,
                                 uint8_t sx, uint8_t sy, uint8_t startDir,
                                 uint8_t &targetX, uint8_t &targetY,

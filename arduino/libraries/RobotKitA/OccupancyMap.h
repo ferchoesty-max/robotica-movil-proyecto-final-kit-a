@@ -5,11 +5,15 @@
 #include <EEPROM.h>
 #include "RobotConfig.h"
 
+// ============================================================================
+// Mapa deterministico de ocupacion en rejilla 21x21 y persistencia en EEPROM
+// ============================================================================
 constexpr uint8_t  GRID_W      = 21;
 constexpr uint8_t  GRID_H      = 21;
-constexpr uint16_t GRID_CELLS  = GRID_W * GRID_H; // 441
-constexpr uint16_t MAP_BYTES   = (GRID_CELLS + 3) / 4; // 111 bytes (2 bits/celda)
+constexpr uint16_t GRID_CELLS  = GRID_W * GRID_H;      // 441 celdas totales
+constexpr uint16_t MAP_BYTES   = (GRID_CELLS + 3) / 4; // 111 bytes (empaquetado 2 bits/celda)
 
+// Pose inicial centrada en la rejilla para permitir exploracion en cualquier cuadrante
 constexpr uint8_t  START_X     = 10;
 constexpr uint8_t  START_Y     = 10;
 constexpr uint8_t  START_DIR   = 0; // 0=N(+Y), 1=E(+X), 2=S(-Y), 3=O(-X)
@@ -17,6 +21,7 @@ constexpr uint8_t  START_DIR   = 0; // 0=N(+Y), 1=E(+X), 2=S(-Y), 3=O(-X)
 constexpr uint16_t MAP_MAGIC   = 0x4D41; // 'MA'
 constexpr uint16_t GOAL_MAGIC  = 0x474F; // 'GO'
 
+// Estados posibles por celda (codificados en 2 bits)
 enum CellState : uint8_t {
   CELL_UNKNOWN  = 0,
   CELL_FREE     = 1,
@@ -24,6 +29,7 @@ enum CellState : uint8_t {
   CELL_VISITED  = 3
 };
 
+// Bloque persistente de coordenada destino (EEPROM @ 0x140)
 struct GoalStorage {
   uint16_t magic;
   uint8_t  goalX;
@@ -32,6 +38,7 @@ struct GoalStorage {
   uint8_t  crc;
 };
 
+// Rejilla compacta en RAM/EEPROM con caja envolvente (bounding box) y CRC-8
 struct OccupancyMap {
   uint16_t magic;
   uint8_t  width;
@@ -48,6 +55,7 @@ struct OccupancyMap {
   uint8_t  cells[MAP_BYTES];
   uint8_t  crc;
 
+  // Reinicia el mapa marcando unicamente la celda inicial (10,10) como visitada
   void clear(uint16_t cellSizeMm = 300) {
     magic    = MAP_MAGIC;
     width    = GRID_W;
@@ -71,6 +79,7 @@ struct OccupancyMap {
             y >= 0 && y < static_cast<int16_t>(height));
   }
 
+  // Lee los 2 bits correspondientes a la celda (x, y); fuera de rango se trata como ocupada
   CellState getCell(uint8_t x, uint8_t y) const {
     if (!inBounds(x, y)) return CELL_OCCUPIED;
     uint16_t idx = static_cast<uint16_t>(y) * width + x;
@@ -79,6 +88,7 @@ struct OccupancyMap {
     return static_cast<CellState>((b >> shift) & 0x03);
   }
 
+  // Escribe los 2 bits de estado y expande el bounding box conocido de la arena
   void setCell(uint8_t x, uint8_t y, CellState st) {
     if (!inBounds(x, y)) return;
     uint16_t idx = static_cast<uint16_t>(y) * width + x;
@@ -113,6 +123,7 @@ struct OccupancyMap {
     return true;
   }
 
+  // Escribe la estructura completa del mapa en EEPROM (0x080) con su CRC-8
   void saveToEeprom() {
     magic = MAP_MAGIC;
     valid = 1;
@@ -123,6 +134,7 @@ struct OccupancyMap {
     }
   }
 
+  // Carga el mapa desde EEPROM validando firma, dimensiones, bandera valid y CRC-8
   bool loadFromEeprom() {
     EEPROM.get(EepromAddr::MAP, *this);
     if (magic != MAP_MAGIC || width != GRID_W || height != GRID_H || valid != 1) {
@@ -166,6 +178,7 @@ inline bool loadGoalFromEeprom(GoalStorage &g) {
   return true;
 }
 
+// Envia el mapa completo por Stream (USB o Bluetooth) con protocolo MAP_BEGIN..MAP_END
 inline void dumpMapStream(Stream &out, const OccupancyMap &map, const GoalStorage &goal) {
   out.println(F("MAP_BEGIN"));
   out.print(F("MAP_META,"));

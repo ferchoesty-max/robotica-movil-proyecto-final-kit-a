@@ -237,6 +237,7 @@ class StatusBadge(tk.Label):
         )
 
     def set_state(self, kind: str, text: str) -> None:
+        """Actualiza el color semantico ('idle','usb','bt','ok','warn','err') y texto del badge."""
         bg, fg = self._STATES.get(kind, self._STATES["idle"])
         self.configure(bg=bg, fg=fg, text=text)
 
@@ -362,6 +363,7 @@ class MetricCard(tk.Frame):
         self._sub_lbl.pack(fill=tk.X)
 
     def set(self, value: str, subtext: Optional[str] = None, accent: Optional[str] = None) -> None:
+        """Actualiza valor principal, subtitulo y color de acento lateral de la tarjeta KPI."""
         self._val_lbl.configure(text=value)
         if subtext is not None:
             self._sub_lbl.configure(text=subtext)
@@ -394,12 +396,14 @@ class DistanceBar(tk.Frame):
         self.canvas.bind("<Configure>", lambda _e: self._redraw())
 
     def set_distance(self, cm: Optional[float], safety_cm: float = 12.0, obs_cm: float = 28.0) -> None:
+        """Fija la distancia medida (cm) y umbrales para colorear la barra (verde/ambar/rojo)."""
         self._last_cm = cm
         self._safety = safety_cm
         self._obs = obs_cm
         self._redraw()
 
     def _redraw(self) -> None:
+        """Redibuja la barra proporcional y las lineas punteadas de safetyStopCm y obsBothCm."""
         w = max(40, self.canvas.winfo_width())
         h = max(14, self.canvas.winfo_height())
         self.canvas.delete("all")
@@ -481,6 +485,8 @@ def style_matplotlib_axes(ax) -> None:
 
 
 class SliderField(ttk.Frame):
+    """Campo compuesto con etiqueta, barra deslizante, caja numerica sincronizada y unidad."""
+
     def __init__(
         self,
         master,
@@ -619,14 +625,17 @@ class SliderField(ttk.Frame):
 
     # -------------------------------------------------------------- API
     def get(self) -> float:
+        """Devuelve el valor actual ajustado al paso (resolution) y rango permitido."""
         return self._snap(self._safe_get())
 
     def set(self, v: float) -> None:
+        """Asigna un valor nuevo sincronizando variable Tk, deslizador y caja de texto."""
         snapped = self._snap(float(v))
         self._push(snapped)
         self._last_committed = snapped
 
     def set_state(self, enabled: bool) -> None:
+        """Habilita o deshabilita el control completo (escala y campo de entrada)."""
         st = "!disabled" if enabled else "disabled"
         self.scale.state([st])
         self.entry.state([st])
@@ -664,6 +673,7 @@ class ScrollableFrame(ttk.Frame):
         self.canvas.itemconfigure(self._window_id, width=event.width)
 
     def _on_mousewheel(self, event) -> None:
+        """Desplaza el canvas verticalmente de forma compatible con Windows y Linux."""
         if event.num == 4:
             self.canvas.yview_scroll(-1, "units")
         elif event.num == 5:

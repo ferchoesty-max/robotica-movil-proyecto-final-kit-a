@@ -29,8 +29,13 @@
 #define ARENA_DEFAULT_CM 200
 #endif
 
+// ============================================================================
+// Comunicacion dual (USB Hardware Serial + Bluetooth HC-05 SoftwareSerial)
+// ============================================================================
 SoftwareSerial btSerial(RobotPins::BT_RX_PIN, RobotPins::BT_TX_PIN);
 
+// Transmite simultaneamente por USB y Bluetooth; util para telemetria entre celdas
+// (no usar durante lazos de control a 40 Hz porque SoftwareSerial bloquea interrupciones).
 class DualPrint : public Print {
 public:
   size_t write(uint8_t b) override {
@@ -42,6 +47,7 @@ public:
 
 static DualPrint dualOut;
 
+// Estado global de calibracion, mapa de ocupacion, meta y pose del robot
 CalibConfig cfg;
 OccupancyMap occMap;
 GoalStorage goalStore;
@@ -51,17 +57,21 @@ uint8_t curY = START_Y;
 uint8_t curDir = START_DIR;
 uint16_t arenaMaxCm = ARENA_DEFAULT_CM; // 100/200/300 segun 01_compilar_y_subir_todo.bat
 
+// Banderas y temporizadores para streaming periodico de sensores (STREAM_SENS)
 bool streamUsb = false;
 bool streamBt = false;
 uint32_t lastUsbStreamMs = 0;
 uint32_t lastBtStreamMs = 0;
 
+// Buffers de linea independiente para comandos recibidos por USB y por Bluetooth
 char usbBuf[64];
 uint8_t usbLen = 0;
 char btBuf[64];
 uint8_t btLen = 0;
 
-// Tabla PROGMEM de parametros de CalibConfig para evitar 54 ramas if/print duplicadas
+// ============================================================================
+// Tabla PROGMEM de parametros de CalibConfig (ahorra RAM y evita codigo duplicado)
+// ============================================================================
 enum CfgType : uint8_t { CFG_U8 = 0, CFG_U16 = 1, CFG_F2 = 2, CFG_F3 = 3, CFG_F4 = 4 };
 struct CfgEntry {
   const char *nameP;
@@ -129,6 +139,7 @@ static const CfgEntry CFG_TABLE[] PROGMEM = {
 
 constexpr uint8_t CFG_TABLE_LEN = sizeof(CFG_TABLE) / sizeof(CFG_TABLE[0]);
 
+// Emite la pose actual (x, y, orientacion) por USB y Bluetooth
 void broadcastPose() {
   dualOut.print(F("POSE,"));
   dualOut.print(curX); dualOut.print(',');
@@ -136,6 +147,7 @@ void broadcastPose() {
   dualOut.println(curDir);
 }
 
+// Revisa sin bloquear si el usuario pidio paro por jumper D8 o por comando STOP / '!'
 bool checkAbortRequested() {
   if (RobotHardware::isForcePcModePin()) return true;
   if (Serial.available()) {
@@ -149,6 +161,7 @@ bool checkAbortRequested() {
   return false;
 }
 
+// Convierte un token de comando a mayusculas in-situ para comparacion insensible
 void uppercaseToken(char *s) {
   while (*s) {
     *s = static_cast<char>(toupper(static_cast<unsigned char>(*s)));
@@ -156,6 +169,7 @@ void uppercaseToken(char *s) {
   }
 }
 
+// Imprime todos los parametros de calibracion desde la tabla PROGMEM (CFG_BEGIN..CFG_END)
 __attribute__((noinline)) void printConfig(Stream &out) {
   const uint8_t *base = reinterpret_cast<const uint8_t *>(&cfg);
   out.println(F("CFG_BEGIN"));
@@ -181,6 +195,7 @@ __attribute__((noinline)) void printConfig(Stream &out) {
   out.println(F("CFG_END"));
 }
 
+// Actualiza un campo de CalibConfig en RAM buscando su nombre en PROGMEM
 __attribute__((noinline)) bool setConfigKey(const char *key, const char *valStr) {
   uint8_t *base = reinterpret_cast<uint8_t *>(&cfg);
   for (uint8_t i = 0; i < CFG_TABLE_LEN; ++i) {
@@ -205,6 +220,11 @@ __attribute__((noinline)) bool setConfigKey(const char *key, const char *valStr)
   return false;
 }
 
+// ============================================================================
+// Pruebas de banco, diagnostico de sensores y verificacion CRC de EEPROM
+// ============================================================================
+
+// Envia una linea SENS con distancias ultrasonicas, ticks acumulados y estado de D8
 void sendSensLine(Stream &out, bool medianMode) {
   float dL = 0.0f, dR = 0.0f;
   if (medianMode) {
@@ -222,6 +242,7 @@ void sendSensLine(Stream &out, bool medianMode) {
   out.println(digitalRead(RobotPins::MODE_PIN));
 }
 
+// Ejecuta un pulso en lazo abierto a PWM fijo durante durMs y reporta ticks/periodo medio
 __attribute__((noinline)) void runMotorPulse(Stream &out, int16_t pwmL, int16_t pwmR, uint16_t durMs) {
   if (durMs > 3000) durMs = 3000;
   if (pwmL > 255) pwmL = 255; else if (pwmL < -255) pwmL = -255;
@@ -265,6 +286,7 @@ __attribute__((noinline)) void runMotorPulse(Stream &out, int16_t pwmL, int16_t 
   out.println(avgR);
 }
 
+// Ensayo al escalon del PID a 40 Hz; exclusivo de USB porque SoftwareSerial afectaria ISRs
 __attribute__((noinline)) void runPidStepTest(Stream &out, float spL, float spR, uint16_t durMs) {
   if (&out == &btSerial) {
     out.println(F("ERR,PID_USB_ONLY"));
@@ -313,6 +335,7 @@ __attribute__((noinline)) void runPidStepTest(Stream &out, float spL, float spR,
   out.println(F("PID_DONE"));
 }
 
+// Calcula CRC-8 directamente sobre bytes almacenados en EEPROM sin copiar a RAM
 static bool verifyEepromBlockCrc(int baseAddr, size_t totalBytes) {
   uint8_t crc = 0x00;
   for (size_t i = 0; i < totalBytes - 1; ++i) {
@@ -333,6 +356,7 @@ static uint16_t readEepromU16(int addr) {
   return static_cast<uint16_t>(lo | (hi << 8));
 }
 
+// Verifica firma, dimensiones y CRC-8 de los tres bloques de EEPROM (0x000, 0x080, 0x140)
 __attribute__((noinline)) void handleTestEeprom(Stream &out) {
   bool okCfg = (readEepromU16(EepromAddr::CALIB) == CALIB_MAGIC) &&
                (EEPROM.read(EepromAddr::CALIB + 2) == CALIB_VERSION) &&
@@ -352,6 +376,7 @@ __attribute__((noinline)) void handleTestEeprom(Stream &out) {
   out.print(F(",goal="));               out.println(okGoal ? 1 : 0);
 }
 
+// Reporta resumen de estado actual (pose, validez de mapa/meta, D8 y arena)
 void printStatus(Stream &out) {
   out.print(F("STATUS,pose="));
   out.print(curX); out.print(':');
@@ -366,15 +391,20 @@ void printStatus(Stream &out) {
   out.print(F(",arena=")); out.println(arenaMaxCm);
 }
 
+// ============================================================================
+// Alineacion frente a pared y autocalibracion de giros de 90 grados
+// ============================================================================
 static inline float absF(float v) {
   return (v >= 0.0f) ? v : -v;
 }
 
+// Da micro-pulsos diferenciales frente a una pared cercana hasta que |dL - dR| <= 1.0 cm
 __attribute__((noinline)) bool alignToWall(bool emitLog) {
   float dL = 0.0f, dR = 0.0f;
   RobotHardware::readBothUltrasonics(dL, dR, 3);
   bool aligned = false;
 
+  // Solo alinea si ambos sensores ven una pared valida dentro de rango cercano
   if (dL >= 5.0f && dL <= 35.0f && dR >= 5.0f && dR <= 35.0f && absF(dL - dR) <= 12.0f) {
     float prevAbsErr = absF(dL - dR);
     for (uint8_t iter = 0; iter < 7; ++iter) {
@@ -423,11 +453,12 @@ __attribute__((noinline)) bool alignToWall(bool emitLog) {
   return aligned;
 }
 
+// Autocalibra ticksTurnRight90 o ticksTurnLeft90 dando 4 giros (360 deg) frente a una pared
 __attribute__((noinline)) bool calibrateTurnDirection(bool isRight) {
   uint16_t &ticksRef = isRight ? cfg.ticksTurnRight90 : cfg.ticksTurnLeft90;
   for (uint8_t round = 1; round <= 5; ++round) {
     if (checkAbortRequested()) return false;
-    alignToWall(false);
+    alignToWall(false); // Parte siempre perpendicular a la pared de referencia
     float dL = 0.0f, dR = 0.0f;
     RobotHardware::readBothUltrasonics(dL, dR, 3);
     if (dL >= 38.0f || dR >= 38.0f) {
@@ -435,6 +466,7 @@ __attribute__((noinline)) bool calibrateTurnDirection(bool isRight) {
       return false;
     }
 
+    // Ejecuta 4 giros consecutivos de 90 grados para amplificar el error angular 4x
     for (uint8_t t = 0; t < 4; ++t) {
       if (checkAbortRequested()) {
         RobotHardware::stopMotors();
@@ -477,6 +509,7 @@ __attribute__((noinline)) bool calibrateTurnDirection(bool isRight) {
   return true;
 }
 
+// Corre autocalibracion secuencial (derecha e izquierda) y persiste en EEPROM
 __attribute__((noinline)) void runAutoCalTurns() {
   dualOut.println(F("AUTOCAL_START"));
   if (calibrateTurnDirection(true)) {
@@ -488,6 +521,11 @@ __attribute__((noinline)) void runAutoCalTurns() {
   dualOut.println(cfg.ticksTurnRight90);
 }
 
+// ============================================================================
+// Exploracion autonoma guiada por fronteras y recuperacion de atascos
+// ============================================================================
+
+// Orienta el robot hacia targetDir, toma 5 lecturas medianas HC-SR04 y actualiza occMap
 bool senseNeighborDir(uint8_t targetDir, uint16_t &movesExecuted) {
   int16_t nx = static_cast<int16_t>(curX) + PathPlanner::DX[targetDir];
   int16_t ny = static_cast<int16_t>(curY) + PathPlanner::DY[targetDir];
@@ -515,6 +553,7 @@ bool senseNeighborDir(uint8_t targetDir, uint16_t &movesExecuted) {
   dualOut.print(ny); dualOut.print(','); dualOut.print(dL, 1); dualOut.print(',');
   dualOut.print(dR, 1); dualOut.print(','); dualOut.println(blocked ? F("OCC") : F("FREE"));
 
+  // Si hay pared frontal cercana ligeramente ladeada, corrige orientacion con ALIGN_WALL
   if (blocked && dL >= 5.0f && dL <= cfg.obsBothCm && dR >= 5.0f && dR <= cfg.obsBothCm) {
     float diff = absF(dL - dR);
     if (diff > 1.2f && diff <= 10.0f) {
@@ -524,10 +563,12 @@ bool senseNeighborDir(uint8_t targetDir, uint16_t &movesExecuted) {
   return true;
 }
 
+// Invalida en EEPROM la bandera de mapa valido antes de iniciar un recorrido nuevo
 static void invalidateEepromMap() {
   EEPROM.update(EepromAddr::MAP + offsetof(OccupancyMap, valid), 0);
 }
 
+// Ante atasco fisico avanzando, retrocede ticks recorridos y marca la celda como ocupada
 __attribute__((noinline)) static bool recoverForwardStall(int16_t nx, int16_t ny, uint8_t &consecStalls) {
   uint16_t avgDone = static_cast<uint16_t>(
     (RobotHardware::getAbsTicksL() + RobotHardware::getAbsTicksR()) / 2);
@@ -540,6 +581,7 @@ __attribute__((noinline)) static bool recoverForwardStall(int16_t nx, int16_t ny
   return consecStalls >= 2;
 }
 
+// Avanza una celda hacia adelante actualizando pose, occMap y telemetria entre celdas
 MoveResult tryAdvanceForward(uint16_t &movesExecuted) {
   int16_t nx = static_cast<int16_t>(curX) + PathPlanner::DX[curDir];
   int16_t ny = static_cast<int16_t>(curY) + PathPlanner::DY[curDir];
@@ -563,6 +605,10 @@ MoveResult tryAdvanceForward(uint16_t &movesExecuted) {
   return MOVE_STALLED;
 }
 
+// Maquina de estados de exploracion autonoma:
+//   1) Sensa celda frontal si es UNKNOWN -> 2) Avanza si es FREE ->
+//   3) Sensa vecinos laterales/trasero -> 4) Entra a vecino FREE ->
+//   5) Si no hay pendientes locales, planifica con findNearestFrontier hacia frontera.
 __attribute__((noinline)) void runAutonomousExploration() {
   occMap.clear(static_cast<uint16_t>(cfg.cellSizeCm * 10.0f + 0.5f));
   invalidateEepromMap();
@@ -589,6 +635,7 @@ __attribute__((noinline)) void runAutonomousExploration() {
       break;
     }
 
+    // Prioridad 1: si la celda frontal es desconocida, sensarla antes de intentar avanzar
     int16_t fx = static_cast<int16_t>(curX) + PathPlanner::DX[curDir];
     int16_t fy = static_cast<int16_t>(curY) + PathPlanner::DY[curDir];
     if (occMap.withinArenaSpan(fx, fy, cfg.cellSizeCm, arenaMaxCm) &&
@@ -605,6 +652,7 @@ __attribute__((noinline)) void runAutonomousExploration() {
       consecStalls = 0;
     }
 
+    // Prioridad 2: si la celda frontal esta libre, avanzar directamente
     if (occMap.withinArenaSpan(fx, fy, cfg.cellSizeCm, arenaMaxCm) &&
         occMap.getCell(static_cast<uint8_t>(fx), static_cast<uint8_t>(fy)) == CELL_FREE) {
       MoveResult mr = tryAdvanceForward(movesExecuted);
@@ -624,6 +672,7 @@ __attribute__((noinline)) void runAutonomousExploration() {
       continue;
     }
 
+    // Prioridad 3: sensar vecinos inmediatos (derecha, izquierda, atras) aun desconocidos
     bool sensedLocal = false;
     const uint8_t order[3] = {
       static_cast<uint8_t>((curDir + 1) & 0x03),
@@ -654,6 +703,7 @@ __attribute__((noinline)) void runAutonomousExploration() {
       continue;
     }
 
+    // Prioridad 4: moverse hacia algun vecino inmediato ya marcado como FREE
     bool movedAdjacent = false;
     for (uint8_t i = 0; i < 3; ++i) {
       uint8_t d = order[i];
@@ -689,6 +739,7 @@ __attribute__((noinline)) void runAutonomousExploration() {
       continue;
     }
 
+    // Prioridad 5: navegar hacia la frontera libre mas cercana mediante Dijkstra (h=0)
     uint8_t tx = 0, ty = 0;
     uint8_t dirs[128];
     uint8_t pathLen = 0;
@@ -754,6 +805,11 @@ __attribute__((noinline)) void runAutonomousExploration() {
   broadcastPose();
 }
 
+// ============================================================================
+// Planificacion de rutas con A* y ejecucion de navegacion por coordenadas
+// ============================================================================
+
+// Serializa la ruta planeada (PATH_OK,len,x0:y0,...) o el motivo de fallo
 void printPlanToStream(Print &out, PlanResult res, uint8_t sx, uint8_t sy, const uint8_t *dirs, uint8_t len) {
   if (res == PLAN_OK) {
     out.print(F("PATH_OK,"));
@@ -779,6 +835,7 @@ void printPlanToStream(Print &out, PlanResult res, uint8_t sx, uint8_t sy, const
   }
 }
 
+// Valida mapa/meta en EEPROM y ejecuta A* desde la pose actual
 __attribute__((noinline)) bool planFromCurrentPose(Stream &out, bool broadcastAlso, uint8_t *dirs, uint8_t maxLen, uint8_t &outLen) {
   Print &target = broadcastAlso ? static_cast<Print &>(dualOut) : static_cast<Print &>(out);
   if (!occMap.valid) {
@@ -797,6 +854,7 @@ __attribute__((noinline)) bool planFromCurrentPose(Stream &out, bool broadcastAl
   return res == PLAN_OK;
 }
 
+// Planifica con A* y ejecuta paso a paso la trayectoria hasta la meta o paro de seguridad
 __attribute__((noinline)) void runNavigation(Stream &out) {
   if (!occMap.valid) {
     dualOut.println(F("NAV_ABORT,NO_VALID_MAP"));
@@ -866,6 +924,7 @@ __attribute__((noinline)) void runNavigation(Stream &out) {
   broadcastPose();
 }
 
+// Guarda la meta (gx, gy) en EEPROM e inicia la navegacion A*
 __attribute__((noinline)) void handleGotoGrid(Stream &out, int16_t gx, int16_t gy) {
   if (!occMap.inBounds(gx, gy)) {
     dualOut.println(F("PATH_UNREACHABLE,OUT_OF_BOUNDS"));
@@ -878,11 +937,17 @@ __attribute__((noinline)) void handleGotoGrid(Stream &out, int16_t gx, int16_t g
   runNavigation(out);
 }
 
+// ============================================================================
+// Interprete de comandos (USB / Bluetooth), setup() y loop()
+// ============================================================================
+
+// Lista resumida de comandos soportados por el protocolo ASCII
 __attribute__((noinline)) void printHelp(Stream &out) {
   out.println(F("CMDS: PING,STATUS,STOP,SENS,STREAM_SENS,MOT,PID_TEST,PRIM,ALIGN_WALL,AUTOCAL_TURN,GET_CFG,SET_CFG,SAVE_CFG,RESET_CFG,TEST_EEPROM,RESET_TICKS"));
   out.println(F("MAP/NAV: START_EXPLORE,DUMP_MAP,CLEAR_MAP,GET_POSE,SET_POSE,RESET_POSE,SET_GOAL,PLAN,RUN_NAV,GOTO,GOTO_REL,GOTO_CM,HOME,SET_ARENA"));
 }
 
+// Procesa una linea completa recibida por Serial o btSerial
 void handleCommand(Stream &out, char *line) {
   while (*line == ' ' || *line == '\t') line++;
   size_t len = strlen(line);
@@ -1119,6 +1184,7 @@ void handleCommand(Stream &out, char *line) {
   }
 }
 
+// Acumula caracteres de un Stream hasta '\n' y despacha handleCommand sin bloquear
 void pollStreamInput(Stream &in, char *buf, uint8_t &len, uint8_t maxSize) {
   while (in.available()) {
     char c = static_cast<char>(in.read());
@@ -1133,10 +1199,11 @@ void pollStreamInput(Stream &in, char *buf, uint8_t &len, uint8_t maxSize) {
   }
 }
 
+// Inicializa puertos serie, carga EEPROM (calibracion, mapa, meta) y anuncia READY
 void setup() {
   Serial.begin(RobotPins::USB_BAUD);
   btSerial.begin(RobotPins::BT_BAUD);
-  btSerial.listen();
+  btSerial.listen(); // SoftwareSerial necesita listen() explicito para recibir del HC-05
 
   loadCalibConfig(cfg);
   RobotHardware::begin(cfg);
@@ -1151,6 +1218,7 @@ void setup() {
   dualOut.println(arenaMaxCm);
 }
 
+// Bucle principal: atiende simultaneamente USB (115200) y HC-05 (9600) + streaming opcional
 void loop() {
   pollStreamInput(Serial, usbBuf, usbLen, sizeof(usbBuf));
   pollStreamInput(btSerial, btBuf, btLen, sizeof(btBuf));

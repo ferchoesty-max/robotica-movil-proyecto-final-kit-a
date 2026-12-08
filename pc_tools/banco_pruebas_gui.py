@@ -125,7 +125,10 @@ def compute_step_metrics(t_sec: list[float], sp: list[float], vel: list[float]) 
 
 
 class BancoPruebasApp(tk.Tk):
+    """Aplicacion Tkinter de banco de pruebas: hardware, PID dual, velocidades y primitivas."""
+
     def __init__(self):
+        """Inicializa estado interno, locks de I/O, pestanas y deteccion de puertos."""
         enable_high_dpi()
         super().__init__()
         apply_lab_theme(self)
@@ -178,6 +181,7 @@ class BancoPruebasApp(tk.Tk):
         self.header.status_badge.set_state(kind, text)
 
     def _build_tabs(self):
+        """Crea el cuaderno con las 3 pestanas principales de diagnostico y calibracion."""
         self.nb = ttk.Notebook(self)
         self.nb.pack(fill=tk.BOTH, expand=True, padx=10, pady=(4, 10))
 
@@ -194,6 +198,7 @@ class BancoPruebasApp(tk.Tk):
         self._build_tab_prim()
 
     def _build_tab_hw(self):
+        """Pestana 1: pulsos de motor, polaridad, verificacion EEPROM y lectura HC-SR04/encoders."""
         left_card = SectionCard(self.tab_hw, "Motores, Polaridad y EEPROM", "Llantas elevadas")
         left_card.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 8))
         left = left_card.body
@@ -302,6 +307,7 @@ class BancoPruebasApp(tk.Tk):
                    command=self._apply_thresholds).pack(fill=tk.X, pady=(8, 0))
 
     def _build_tab_pid(self):
+        """Pestana 2: consignas escalon, ganancias PID por rueda, KPIs y graficas en tiempo real."""
         ctrl_scroll = ScrollableFrame(self.tab_pid, width=345)
         ctrl_scroll.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
         ctrl = ctrl_scroll.inner
@@ -398,6 +404,7 @@ class BancoPruebasApp(tk.Tk):
         self.fig.tight_layout(pad=2.0)
 
     def _build_tab_prim(self):
+        """Pestana 3: deslizadores de velocidad, tamano de celda, ticks y cruceta de primitivas."""
         left_scroll = ScrollableFrame(self.tab_prim, width=455)
         left_scroll.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
         left = left_scroll.inner
@@ -598,6 +605,7 @@ class BancoPruebasApp(tk.Tk):
         self._update_cell_ratio_label()
 
     def _scale_ticks_for_cell(self, new_cell_cm: float):
+        """Recalcula ticksPerCellFwd/Rev proporcionalmente respecto a la referencia _ticks_ref."""
         if not self.auto_scale_ticks_var.get():
             self._update_cell_ratio_label()
             return
@@ -679,6 +687,7 @@ class BancoPruebasApp(tk.Tk):
             self._log_prim(f"[DESCONECTADO] {reason}")
 
     def _call_with_bt_retry(self, fn):
+        """Serializa acceso I/O bajo _io_lock y reintenta una vez si se pierde RFCOMM."""
         self._stop_stream_if_active()
         with self._io_lock:
             try:
@@ -697,6 +706,7 @@ class BancoPruebasApp(tk.Tk):
                 return None
 
     def _toggle_connect(self):
+        """Conecta o desconecta el robot por USB o RFCOMM y descarga su configuracion EEPROM."""
         if self.robot:
             self._stop_stream_if_active()
             self.robot.close()
@@ -737,6 +747,7 @@ class BancoPruebasApp(tk.Tk):
         return True
 
     def _load_config_from_robot(self):
+        """Consulta GET_CFG y sincroniza todos los controles, checkboxes y deslizadores de la GUI."""
         if not self.robot:
             return
         cfg = self._call_with_bt_retry(lambda: self.robot.get_config())
@@ -855,6 +866,7 @@ class BancoPruebasApp(tk.Tk):
                 pass
 
     def _pulse_motor(self, dir_l: int, dir_r: int):
+        """Envía comando MOT para probar giro en lazo abierto y contar ticks/ranuras."""
         if not self._ensure_connected():
             return
         self._stop_stream_if_active()
@@ -894,6 +906,7 @@ class BancoPruebasApp(tk.Tk):
             self._read_sens_once()
 
     def _test_eeprom(self):
+        """Ejecuta TEST_EEPROM y actualiza los badges CRC de Calib, Mapa y Meta."""
         if not self._ensure_connected():
             return
         st = self._call_with_bt_retry(lambda: self.robot.test_eeprom())
@@ -912,6 +925,7 @@ class BancoPruebasApp(tk.Tk):
         )
 
     def _toggle_stream(self):
+        """Activa o detiene la recepcion continua de sensores (STREAM_SENS) en hilo aparte."""
         if not self.robot:
             messagebox.showinfo("Sin conexion", "Conecta primero el robot.")
             return
@@ -1007,6 +1021,7 @@ class BancoPruebasApp(tk.Tk):
             messagebox.showinfo("Calibracion", "Parametros aplicados en RAM del robot.")
 
     def _save_eeprom(self):
+        """Envia todas las ganancias, ticks, polaridad y umbrales y los guarda con SAVE_CFG."""
         if not self._ensure_connected():
             return
         def _save():
@@ -1042,6 +1057,7 @@ class BancoPruebasApp(tk.Tk):
             messagebox.showinfo("Restaurado", "Valores por defecto restaurados y guardados en EEPROM.")
 
     def _run_pid_test(self):
+        """Corre prueba al escalon PID_TEST por USB (40 Hz) y dispara el graficado al terminar."""
         if not self._ensure_connected():
             return
         if self.robot.is_bluetooth:
@@ -1079,6 +1095,7 @@ class BancoPruebasApp(tk.Tk):
         threading.Thread(target=worker, daemon=True).start()
 
     def _plot_pid_results(self):
+        """Grafica velocidad vs consigna y PWM aplicado, y calcula Ess, Mp, tr y ts."""
         if not self.pid_rows:
             self.pid_metrics_var.set("Sin datos PID recibidos.")
             return
@@ -1153,6 +1170,7 @@ class BancoPruebasApp(tk.Tk):
         )
 
     def _export_pid_data(self):
+        """Guarda la grafica actual en PNG (300 DPI) y las muestras crudas en CSV."""
         if not self.pid_rows:
             messagebox.showinfo("Sin datos", "Ejecuta primero una prueba PID.")
             return
@@ -1171,6 +1189,7 @@ class BancoPruebasApp(tk.Tk):
         append_console_line(self.prim_log, msg)
 
     def _run_prim(self, code: str):
+        """Ejecuta una primitiva individual (F, B, L o R) en segundo plano."""
         if not self._ensure_connected():
             return
         self._stop_stream_if_active()
@@ -1190,6 +1209,7 @@ class BancoPruebasApp(tk.Tk):
         threading.Thread(target=worker, daemon=True).start()
 
     def _run_square_test(self):
+        """Encadena 4 avances (F) y 4 giros a la derecha (R) para evaluar deriva en cuadrado."""
         if not self._ensure_connected():
             return
         self._stop_stream_if_active()
@@ -1215,6 +1235,7 @@ class BancoPruebasApp(tk.Tk):
         threading.Thread(target=worker, daemon=True).start()
 
     def _run_align_wall(self):
+        """Ejecuta ALIGN_WALL para igualar lecturas HC-SR04 frente a una pared plana."""
         if not self._ensure_connected():
             return
         self._stop_stream_if_active()
@@ -1236,6 +1257,7 @@ class BancoPruebasApp(tk.Tk):
         threading.Thread(target=worker, daemon=True).start()
 
     def _run_autocal_turn(self):
+        """Ejecuta AUTOCAL_TURN (giros 360 deg R/L frente a pared) y recarga ticks guardados."""
         if not self._ensure_connected():
             return
         if not messagebox.askyesno(

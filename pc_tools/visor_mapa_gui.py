@@ -49,7 +49,10 @@ DATA_DIR = os.path.join(BASE_DIR, "datos_pruebas")
 
 
 class VisorMapaApp(tk.Tk):
+    """Aplicacion Tkinter para visualizar mapas EEPROM, explorar y navegar con A*."""
+
     def __init__(self):
+        """Inicializa la ventana, tema LaVIRIA, widgets y lista de puertos."""
         enable_high_dpi()
         super().__init__()
         apply_lab_theme(self)
@@ -70,6 +73,7 @@ class VisorMapaApp(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _build_ui(self):
+        """Construye la barra superior, panel lateral scrollable y lienzo Matplotlib."""
         self.port_var = tk.StringVar()
         self.status_var = tk.StringVar(value="Desconectado")
         self.header = HeaderBar(
@@ -228,6 +232,7 @@ class VisorMapaApp(tk.Tk):
             btn.configure(style="PresetActive.TButton" if abs(cur - ci) < 0.1 else "Preset.TButton")
 
     def _refresh_arena_hint(self):
+        """Calcula y muestra cuantas celdas N x N caben segun arena y cm/celda."""
         cm = int(self.arena_cm_var.get())
         cell_cm = max(15.0, min(50.0, float(self.cell_cm_var.get())))
         cells = max(3, min(21, int(cm / cell_cm)))
@@ -248,6 +253,7 @@ class VisorMapaApp(tk.Tk):
         self._on_cell_slider_change()
 
     def _log(self, msg: str):
+        """Agrega evento a la consola visual y lo registra en datos_pruebas/ultima_sesion_log.txt."""
         append_console_line(self.log_box, msg)
         try:
             os.makedirs(DATA_DIR, exist_ok=True)
@@ -263,6 +269,7 @@ class VisorMapaApp(tk.Tk):
         return f"{cm / 100:g} x {cm / 100:g} m"
 
     def _update_info_panel(self):
+        """Actualiza tarjetas KPI de arena, pose, conteo de celdas y distancia/giros A*."""
         if not self.map_data:
             self.kpi_arena.set(self._arena_text(), "Sin mapa cargado")
             return
@@ -314,6 +321,7 @@ class VisorMapaApp(tk.Tk):
         )
 
     def _apply_arena_cm(self):
+        """Envia SET_ARENA y cellSizeCm al robot (auto-escalando ticks F/B en EEPROM)."""
         if not self._ensure_ready():
             return
         cm = max(90, min(300, int(self.arena_cm_var.get())))
@@ -389,6 +397,7 @@ class VisorMapaApp(tk.Tk):
             self.port_var.set(devs[0])
 
     def _toggle_connect(self):
+        """Abre o cierra conexion USB/BT, sincroniza arena y lee mapa desde EEPROM."""
         if self.robot:
             self.robot.close()
             self.robot = None
@@ -441,6 +450,7 @@ class VisorMapaApp(tk.Tk):
         self._log(f"[DESCONECTADO] {reason}")
 
     def _call_with_bt_retry(self, fn):
+        """Ejecuta una operacion I/O y reintenta una vez si el socket Bluetooth RFCOMM cayo."""
         try:
             return fn()
         except (ConnectionError, OSError) as e:
@@ -460,6 +470,7 @@ class VisorMapaApp(tk.Tk):
             return None
 
     def _emergency_stop(self):
+        """Envia STOP inmediato al firmware; si BT cayo, reconecta en hilo para frenar."""
         if not self.robot:
             return
         try:
@@ -483,6 +494,7 @@ class VisorMapaApp(tk.Tk):
                 self._mark_disconnected(str(e))
 
     def _read_map(self):
+        """Descarga la rejilla actual de EEPROM (DUMP_MAP) y la pose discreta (GET_POSE)."""
         if not self._ensure_ready():
             return
         res = self._call_with_bt_retry(lambda: (self.robot.dump_map(), self.robot.get_pose()))
@@ -507,6 +519,7 @@ class VisorMapaApp(tk.Tk):
         self._update_info_panel()
 
     def _on_map_click(self, event):
+        """Convierte clic izquierdo en el mapa Matplotlib a coordenada destino (X, Y)."""
         if event.inaxes != self.ax or event.xdata is None or event.ydata is None:
             return
         gx = int(round(event.xdata))
@@ -519,6 +532,7 @@ class VisorMapaApp(tk.Tk):
             self._update_info_panel()
 
     def _parse_path_response(self, resp: str):
+        """Interpreta PATH_OK o PATH_UNREACHABLE y actualiza la ruta A* dibujada."""
         if resp.startswith("PATH_OK,"):
             parts = resp.split(",")
             coords = []
@@ -606,6 +620,7 @@ class VisorMapaApp(tk.Tk):
             self._log("<< CLEAR_MAP_OK")
 
     def _handle_stream_line(self, ln: str):
+        """Procesa eventos en vivo (EXPLORE_START, STEP, SENSE, BLOCKED, NAV_STEP, PATH_OK)."""
         self._log(f"<< {ln}")
         if ln.startswith("EXPLORE_START"):
             self._reset_local_map()
@@ -656,6 +671,7 @@ class VisorMapaApp(tk.Tk):
                     self._update_info_panel()
 
     def _run_threaded_routine(self, cmd: str, end_prefixes: tuple[str, ...], reload_map_after: bool = False):
+        """Ejecuta START_EXPLORE, GOTO o HOME en hilo secundario sin congelar Tkinter."""
         def worker():
             self.busy = True
             self.after(0, lambda: self._log(f">> {cmd}"))
@@ -706,6 +722,7 @@ class VisorMapaApp(tk.Tk):
         threading.Thread(target=worker, daemon=True).start()
 
     def _start_explore(self):
+        """Lanza exploracion autonoma por fronteras y recarga mapa guardado al finalizar."""
         if not self._ensure_ready():
             return
         if not messagebox.askyesno("Confirmar Exploracion", "El robot iniciara exploracion autonoma y sobrescribira el mapa en EEPROM. Continuar?"):
@@ -718,6 +735,7 @@ class VisorMapaApp(tk.Tk):
         )
 
     def _run_goto_now(self):
+        """Ordena navegar autonomamente con A* hacia la celda seleccionada (gx, gy)."""
         if not self._ensure_ready():
             return
         gx = self.gx_var.get()
@@ -732,6 +750,7 @@ class VisorMapaApp(tk.Tk):
         )
 
     def _run_home_now(self):
+        """Ordena regresar con A* a la celda inicial del mapa (normalmente 10, 10)."""
         if not self._ensure_ready():
             return
         if self.map_data:
@@ -763,6 +782,7 @@ class VisorMapaApp(tk.Tk):
         self.canvas.draw()
 
     def _draw_map(self):
+        """Dibuja rejilla de ocupacion, ruta A*, pose actual del robot y meta en Matplotlib."""
         if not self.map_data:
             self._draw_empty()
             return
@@ -780,6 +800,7 @@ class VisorMapaApp(tk.Tk):
         if d["valid"] == 0 and self.robot_pose is None:
             x0, x1, y0, y1 = 5, 15, 5, 15
 
+        # Dibuja celdas dentro del bounding box activo con margen de 2 celdas
         for y in range(y0, y1 + 1):
             for x in range(x0, x1 + 1):
                 c = grid[y][x]
@@ -793,6 +814,7 @@ class VisorMapaApp(tk.Tk):
                     rect = Rectangle((x - 0.5, y - 0.5), 1, 1, facecolor="#FFFFFF", edgecolor="#94A3B8", linewidth=0.7)
                 self.ax.add_patch(rect)
 
+        # Dibuja marca de inicio (10,10), trayectoria planeada, pose actual y estrella de meta
         sx, sy, sdir = d["start_x"], d["start_y"], d["start_dir"]
         self.ax.plot(sx, sy, marker="s", markersize=11, color="#1D4ED8", markeredgecolor="#FFFFFF", markeredgewidth=1.3, zorder=5)
         dx_arr = [0, 0.34, 0, -0.34][sdir % 4]
@@ -849,6 +871,7 @@ class VisorMapaApp(tk.Tk):
         self.canvas.draw()
 
     def _export_map(self):
+        """Exporta el mapa actual como figura PNG de 300 DPI y respaldo JSON en datos_pruebas/."""
         if not self.map_data:
             messagebox.showinfo("Sin datos", "Lee primero el mapa desde la EEPROM.")
             return

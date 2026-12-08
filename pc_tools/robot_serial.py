@@ -124,6 +124,7 @@ _RFCOMM_URL_RE = re.compile(
 
 
 def _normalize_mac(mac: str) -> str:
+    """Normaliza cualquier MAC de 12 digitos hexadecimales al formato AA:BB:CC:DD:EE:FF."""
     hex_only = re.sub(r"[^0-9A-Fa-f]", "", mac).upper()
     if len(hex_only) != 12:
         raise ValueError(f"Direccion MAC Bluetooth invalida: {mac}")
@@ -144,6 +145,7 @@ def parse_rfcomm_target(target: str) -> Optional[Tuple[str, int]]:
 
 
 def _is_bluetooth_serial_port(port_info) -> bool:
+    """Detecta si un puerto COM/tty corresponde a un perfil serie Bluetooth (SPP/RFCOMM)."""
     dev = (getattr(port_info, "device", "") or "").lower()
     desc = (getattr(port_info, "description", "") or "").upper()
     hwid = (getattr(port_info, "hwid", "") or "").upper()
@@ -273,12 +275,15 @@ def detect_robot_port() -> Optional[str]:
 
 
 class RobotSerial:
+    """Cliente de comunicacion unificado para puerto serie USB (115200) y socket BT RFCOMM (9600)."""
+
     def __init__(
         self,
         port: Optional[str] = None,
         baud: Optional[int] = None,
         timeout: float = 1.0,
     ):
+        """Prepara el transporte detectado (CH340 o RFCOMM) sin abrir aun la conexion."""
         self.port_name = port or detect_robot_port()
         if not self.port_name:
             raise RuntimeError("No se detecto ningun puerto serie (verifica el cable USB o usa rfcomm://MAC).")
@@ -308,6 +313,7 @@ class RobotSerial:
         return False
 
     def _drain_rfcomm_input(self) -> None:
+        """Descarta bytes residuales acumulados en el socket RFCOMM tras abrir enlace."""
         self._rx_buf.clear()
         if not self.sock:
             return
@@ -326,6 +332,7 @@ class RobotSerial:
                 break
 
     def connect(self, wait_reset: Optional[float] = None) -> str:
+        """Abre USB o RFCOMM, espera reinicio del bootloader si aplica y valida con PING/PONG."""
         if self.rfcomm_target is not None:
             if not hasattr(socket, "AF_BLUETOOTH") or not hasattr(socket, "BTPROTO_RFCOMM"):
                 raise RuntimeError("Este Python no soporta sockets AF_BLUETOOTH/BTPROTO_RFCOMM.")
@@ -362,10 +369,12 @@ class RobotSerial:
         return self.sketch_id
 
     def reconnect(self) -> str:
+        """Cierra el transporte actual y reabre la conexion con el robot."""
         self.close()
         return self.connect()
 
     def close(self) -> None:
+        """Libera el puerto serie o socket RFCOMM y limpia el buffer de recepcion."""
         if self.ser and self.ser.is_open:
             try:
                 self.ser.close()
@@ -381,6 +390,7 @@ class RobotSerial:
         self._rx_buf.clear()
 
     def send_line(self, cmd: str) -> None:
+        """Envia un comando ASCII terminado en '\\n' protegido con lock de escritura."""
         payload = (cmd.strip() + "\n").encode("ascii", errors="ignore")
         with self._tx_lock:
             if self.sock is not None:
@@ -395,6 +405,7 @@ class RobotSerial:
             self.ser.flush()
 
     def read_line(self, timeout: Optional[float] = None) -> Optional[str]:
+        """Lee una linea completa ('\\n') desde socket RFCOMM con select o desde pyserial."""
         if self.sock is not None:
             nl_idx = self._rx_buf.find(b"\n")
             if nl_idx != -1:
@@ -442,6 +453,7 @@ class RobotSerial:
                 self.ser.timeout = old_to
 
     def send_and_wait_prefix(self, cmd: str, prefix: str, timeout: float = 3.0) -> Optional[str]:
+        """Envia un comando y espera la primera linea que comience con 'prefix'."""
         self.send_line(cmd)
         t0 = time.time()
         while time.time() - t0 < timeout:
@@ -451,6 +463,7 @@ class RobotSerial:
         return None
 
     def collect_until_prefix(self, cmd: str, end_prefixes: Tuple[str, ...], timeout: float = 6.0) -> List[str]:
+        """Envia un comando y acumula lineas hasta recibir cualquiera de 'end_prefixes'."""
         self.send_line(cmd)
         lines: List[str] = []
         t0 = time.time()
@@ -464,6 +477,7 @@ class RobotSerial:
         return lines
 
     def get_config(self) -> Dict[str, float]:
+        """Solicita GET_CFG y devuelve un diccionario con todos los parametros de calibracion."""
         lines = self.collect_until_prefix("GET_CFG", ("CFG_END",), timeout=4.0)
         cfg: Dict[str, float] = {}
         for ln in lines:
@@ -477,18 +491,22 @@ class RobotSerial:
         return cfg
 
     def set_config(self, key: str, value: float) -> bool:
+        """Actualiza un parametro en RAM del firmware mediante SET_CFG."""
         resp = self.send_and_wait_prefix(f"SET_CFG,{key},{value}", "SET_OK,", timeout=1.5)
         return resp is not None
 
     def save_config(self) -> bool:
+        """Persiste en EEPROM (0x000) la configuracion actual con CRC-8."""
         resp = self.send_and_wait_prefix("SAVE_CFG", "SAVE_CFG_OK", timeout=2.0)
         return resp is not None
 
     def dump_map(self) -> dict:
+        """Descarga la rejilla 21x21 desde EEPROM (DUMP_MAP) y la parsea a diccionario."""
         lines = self.collect_until_prefix("DUMP_MAP", ("MAP_END",), timeout=6.0)
         return parse_map_lines(lines)
 
     def get_status(self) -> Optional[str]:
+        """Solicita la linea STATUS actual (pose, validez de mapa/meta, D8 y arena)."""
         return self.send_and_wait_prefix("STATUS", "STATUS,", timeout=2.5)
 
     def get_arena(self) -> Optional[int]:
@@ -500,6 +518,7 @@ class RobotSerial:
             return None
 
     def set_arena(self, cm: int) -> Optional[int]:
+        """Fija el tamano maximo de arena activo en cm (90..300) mediante SET_ARENA."""
         resp = self.send_and_wait_prefix(f"SET_ARENA,{int(cm)}", "ARENA_OK,", timeout=3.0)
         if not resp:
             return None
@@ -565,6 +584,7 @@ class RobotSerial:
         }
 
     def get_pose(self) -> Optional[Tuple[int, int, int]]:
+        """Consulta la pose discreta actual (x, y, dir) del robot."""
         resp = self.send_and_wait_prefix("GET_POSE", "POSE,", timeout=2.5)
         if not resp:
             return None
@@ -574,14 +594,17 @@ class RobotSerial:
         return None
 
     def stop(self) -> Optional[str]:
+        """Envia paro de emergencia STOP y espera confirmacion STOP_OK."""
         return self.send_and_wait_prefix("STOP", "STOP_OK", timeout=2.0)
 
     def set_goal(self, gx: int, gy: int) -> List[str]:
+        """Guarda meta (gx, gy) en EEPROM y solicita planificacion A* sin ejecutar movimiento."""
         return self.collect_until_prefix(
             f"SET_GOAL,{gx},{gy}", ("PATH_OK,", "PATH_UNREACHABLE,", "ERR,"), timeout=4.0
         )
 
     def goto(self, gx: int, gy: int, timeout: float = 120.0) -> List[str]:
+        """Ordena navegar autonomamente con A* hacia (gx, gy) hasta concluir o abortar."""
         return self.collect_until_prefix(
             f"GOTO,{gx},{gy}",
             ("NAV_ARRIVED,", "NAV_ABORT,", "NAV_PAUSED_D8", "PATH_UNREACHABLE,", "ERR,"),
@@ -648,6 +671,7 @@ def parse_map_lines(lines: List[str]) -> dict:
 
 
 def main() -> int:
+    """Interfaz CLI rapida de diagnostico para scripts .bat (--detect-port, --status, --list)."""
     parser = argparse.ArgumentParser(description="Utilidad serial/RFCOMM para Robot Kit A LaVIRIA")
     parser.add_argument("--detect-port", action="store_true", help="Imprime el puerto USB detectado y sale")
     parser.add_argument("--list", action="store_true", help="Lista puertos USB y transportes Bluetooth")
